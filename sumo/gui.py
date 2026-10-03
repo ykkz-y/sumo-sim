@@ -1,0 +1,726 @@
+"""tkinter による画面"""
+import os
+import tkinter as tk
+from datetime import datetime
+from tkinter import filedialog, messagebox, ttk
+
+from . import engine
+from .model import ABIL_JP, ABILS, SANSHO, STYLES, World
+
+FONT = ('Yu Gothic UI', 10)
+RANKINGS = {
+    '優勝回数': lambda r: r.yusho,
+    '幕内勝利数': lambda r: r.makuuchi_total()[1],
+    '幕内在位場所数': lambda r: r.makuuchi_total()[0],
+    '横綱在位場所数': lambda r: sum(1 for e in r.career if e['rank'] == '横綱'),
+    '最多連勝': lambda r: r.best_streak,
+    '金星': lambda r: r.kinboshi,
+    '三賞': lambda r: sum(r.sansho.values()),
+}
+
+
+def cond_text(r):
+    return '好調' if r.condition >= 2 else '不調' if r.condition <= -2 else '普通'
+
+
+def injury_text(r):
+    if r.kyujo:
+        return '休場'
+    if r.injury <= 0.5:
+        return ''
+    return '軽傷' if r.injury < 5 else '負傷' if r.injury < engine.KYUJO_MID else '重傷'
+
+
+def entry_note(e):
+    notes = (['優勝'] if e['yusho'] else ['準優勝'] if e['jun'] and e['div'] == '幕内' else []) + e['sansho']
+    if e['kin']:
+        notes.append(f'金星{e["kin"]}')
+    return ' '.join(notes)
+
+
+def stars_record(s):
+    return f'{s.count("○") + s.count("□")}-{s.count("●") + s.count("■")}' + (f'-{s.count("や")}' if 'や' in s else '')
+
+
+def record_text(w, l, a):
+    return f'{w}勝{l}敗' + (f'{a}休' if a else '')
+
+
+class App(tk.Tk):
+    def __init__(self):
+        super().__init__()
+        self.scale = self.winfo_fpixels('1i') / 96
+        self.geometry(f'{int(1240 * self.scale)}x{int(800 * self.scale)}')
+        style = ttk.Style(self)
+        style.configure('Treeview', font=FONT, rowheight=int(24 * self.scale))
+        style.configure('Treeview.Heading', font=FONT)
+        self.option_add('*Font', FONT)
+        self.world = engine.new_world()
+        self.path = None
+        self.dirty = False
+        self.busy = False
+        self._build()
+        self.protocol('WM_DELETE_WINDOW', self.on_close)
+        self.refresh()
+
+    # ------------------------------------------------------------ 画面構築
+
+    def tree(self, parent, cols, on_open=None):
+        frame = ttk.Frame(parent)
+        tree = ttk.Treeview(frame, columns=[c[0] for c in cols], show='headings', selectmode='browse')
+        for cid, title, width, anchor in cols:
+            tree.heading(cid, text=title)
+            tree.column(cid, width=int(width * self.scale), anchor=anchor, stretch=False)
+        sb = ttk.Scrollbar(frame, orient='vertical', command=tree.yview)
+        tree.configure(yscrollcommand=sb.set)
+        sb.pack(side='right', fill='y')
+        tree.pack(side='left', fill='both', expand=True)
+        tree.tag_configure('lead', background='#fff3c4')
+        tree.tag_configure('kyujo', foreground='#999999')
+        tree.tag_configure('sep', background='#dddddd')
+        if on_open:
+            tree.bind('<Double-1>', lambda e: on_open(tree))
+        return frame, tree
+
+    @staticmethod
+    def fill(tree, rows):
+        tree.delete(*tree.get_children())
+        for iid, values, tags in rows:
+            tree.insert('', 'end', iid=iid, values=values, tags=tags)
+
+    def _build(self):
+        menu = tk.Menu(self)
+        m_file = tk.Menu(menu, tearoff=0)
+        m_file.add_command(label='新しい世界を作る', command=self.new_world)
+        m_file.add_command(label='開く…', command=self.open_file, accelerator='Ctrl+O')
+        m_file.add_command(label='上書き保存', command=self.save_file, accelerator='Ctrl+S')
+        m_file.add_command(label='名前を付けて保存…', command=lambda: self.save_file(True))
+        m_file.add_separator()
+        m_file.add_command(label='終了', command=self.on_close)
+        menu.add_cascade(label='ファイル', menu=m_file)
+        m_rik = tk.Menu(menu, tearoff=0)
+        m_rik.add_command(label='力士を追加…', command=self.add_rikishi)
+        menu.add_cascade(label='力士', menu=m_rik)
+        self.config(menu=menu)
+        self.bind('<Control-s>', lambda e: self.save_file())
+        self.bind('<Control-o>', lambda e: self.open_file())
+
+        bar = ttk.Frame(self, padding=6)
+        bar.pack(fill='x')
+        self.status = tk.StringVar()
+        ttk.Label(bar, textvariable=self.status, font=(FONT[0], 13, 'bold')).pack(side='left')
+        self.buttons = []
+        self.years = tk.IntVar(value=10)
+        b = ttk.Button(bar, text='年進める', command=self.run_years)
+        b.pack(side='right')
+        self.buttons.append(b)
+        ttk.Spinbox(bar, from_=1, to=100, width=4, textvariable=self.years).pack(side='right', padx=(12, 2))
+        for text, cmd in (('1年進める', lambda: self.run_basho(6)), ('場所終了まで', lambda: self.run_basho(1))):
+            b = ttk.Button(bar, text=text, command=cmd)
+            b.pack(side='right', padx=2)
+            self.buttons.append(b)
+        self.day_button = ttk.Button(bar, command=self.step_day, width=14)
+        self.day_button.pack(side='right', padx=2)
+        self.buttons.append(self.day_button)
+
+        self.nb = ttk.Notebook(self)
+        self.nb.pack(fill='both', expand=True, padx=6, pady=(0, 6))
+        self.nb.bind('<<NotebookTabChanged>>', lambda e: self.refresh())
+
+        banzuke_cols = [
+            ('rank', '番付', 110, 'w'), ('name', '四股名', 100, 'w'), ('w', '勝', 34, 'e'), ('l', '敗', 34, 'e'),
+            ('a', '休', 34, 'e'), ('stars', '星取表', 270, 'w'), ('style', '型', 44, 'center'),
+            ('age', '年齢', 44, 'e'), ('ovr', '実力', 44, 'e'), ('cond', '調子', 50, 'center'),
+            ('inj', '怪我', 50, 'center'), ('from', '出身', 100, 'w'), ('yusho', '優勝', 44, 'e'),
+        ]
+        f, self.t_makuuchi = self.tree(self.nb, banzuke_cols, self.open_selected)
+        self.nb.add(f, text='幕内 番付・星取表')
+
+        f = ttk.Frame(self.nb)
+        top = ttk.Frame(f, padding=4)
+        top.pack(fill='x')
+        self.bout_mode = tk.StringVar(value='day')
+        ttk.Radiobutton(top, text='日別', value='day', variable=self.bout_mode,
+                        command=self.refresh).pack(side='left')
+        self.day_var = tk.StringVar()
+        self.day_box = ttk.Combobox(top, textvariable=self.day_var, state='readonly', width=6)
+        self.day_box.pack(side='left', padx=(2, 0))
+        self.day_box.bind('<<ComboboxSelected>>', lambda e: (self.bout_mode.set('day'), self.refresh()))
+        ttk.Label(top, text=' の取組(下ほど後半、最後が結びの一番)').pack(side='left')
+        ttk.Radiobutton(top, text='力士別', value='rikishi', variable=self.bout_mode,
+                        command=self.refresh).pack(side='left', padx=(24, 0))
+        self.rik_var = tk.StringVar()
+        self.rik_box = ttk.Combobox(top, textvariable=self.rik_var, state='readonly', width=20, height=30)
+        self.rik_box.pack(side='left', padx=(2, 0))
+        self.rik_box.bind('<<ComboboxSelected>>', self.select_rikishi_bouts)
+        ttk.Label(top, text=' の15日間').pack(side='left')
+        self.bouts_day_frame, self.t_bouts = self.tree(f, [
+            ('er', '東', 100, 'w'), ('en', '', 100, 'w'), ('ew', '成績', 70, 'center'), ('em', '', 30, 'center'),
+            ('k', '決まり手', 110, 'center'), ('wm', '', 30, 'center'), ('ww', '成績', 70, 'center'),
+            ('wn', '', 100, 'w'), ('wr', '西', 100, 'w'),
+        ], self.bout_to_rikishi)
+        self.bouts_rik_frame, self.t_rik_bouts = self.tree(f, [
+            ('d', '日', 70, 'w'), ('m', '', 30, 'center'), ('k', '決まり手', 110, 'center'),
+            ('or', '相手の番付', 100, 'w'), ('on', '相手', 100, 'w'), ('orec', '相手の今場所', 90, 'center'),
+            ('rec', '自分の成績', 80, 'center'),
+        ], self.open_selected)
+        self.nb.add(f, text='取組結果')
+
+        f, self.t_juryo = self.tree(self.nb, banzuke_cols, self.open_selected)
+        self.nb.add(f, text='十両')
+
+        f = ttk.Frame(self.nb)
+        self.news = tk.Text(f, font=(FONT[0], 11), wrap='word', state='disabled', padx=10, pady=8)
+        self.news.pack(fill='both', expand=True)
+        self.nb.add(f, text='ニュース')
+
+        rec = ttk.Notebook(self.nb)
+        rec.bind('<<NotebookTabChanged>>', lambda e: self.refresh())
+        self.nb.add(rec, text='記録')
+        self.rec_nb = rec
+        f, self.t_yusho = self.tree(rec, [
+            ('b', '場所', 150, 'w'), ('name', '優勝', 100, 'w'), ('rank', '番付', 90, 'w'),
+            ('rec', '成績', 80, 'center'), ('n', '回数', 44, 'e'), ('po', '決定戦', 200, 'w'),
+            ('s1', '殊勲賞', 150, 'w'), ('s2', '敢闘賞', 150, 'w'), ('s3', '技能賞', 100, 'w'),
+        ], self.open_champion)
+        rec.add(f, text='歴代優勝')
+        f, self.t_yokozuna = self.tree(rec, [
+            ('n', '代', 44, 'e'), ('name', '四股名', 100, 'w'), ('from', '出身', 90, 'w'),
+            ('promo', '昇進場所', 200, 'w'), ('age', '昇進年齢', 64, 'e'), ('nb', '在位', 50, 'e'),
+            ('rec', '横綱での成績', 130, 'center'), ('pct', '勝率', 60, 'e'), ('yy', '横綱で優勝', 74, 'e'),
+            ('yusho', '通算優勝', 64, 'e'), ('end', '引退', 150, 'w'),
+        ], self.open_selected)
+        rec.add(f, text='歴代横綱')
+        f, self.t_annual = self.tree(rec, [
+            ('y', '年', 70, 'w'), ('name', '年間最多勝', 160, 'w'), ('rec', '成績', 110, 'center'),
+            ('second', '次点', 260, 'w'),
+        ], self.open_annual)
+        rec.add(f, text='年間最多勝')
+        f = ttk.Frame(rec)
+        top = ttk.Frame(f, padding=4)
+        top.pack(fill='x')
+        self.rank_var = tk.StringVar(value='優勝回数')
+        box = ttk.Combobox(top, textvariable=self.rank_var, values=list(RANKINGS), state='readonly', width=16)
+        box.pack(side='left')
+        box.bind('<<ComboboxSelected>>', lambda e: self.refresh())
+        tf, self.t_ranking = self.tree(f, [
+            ('n', '順位', 50, 'e'), ('name', '四股名', 110, 'w'), ('v', '記録', 70, 'e'),
+            ('best', '最高位', 100, 'w'), ('state', '現在', 110, 'w'),
+        ], self.open_selected)
+        tf.pack(fill='both', expand=True)
+        rec.add(f, text='ランキング')
+        f = ttk.Frame(rec)
+        top = ttk.Frame(f, padding=4)
+        top.pack(fill='x')
+        self.past_var = tk.StringVar()
+        self.past_box = ttk.Combobox(top, textvariable=self.past_var, state='readonly', width=24)
+        self.past_box.pack(side='left')
+        self.past_box.bind('<<ComboboxSelected>>', lambda e: self.refresh())
+        tf, self.t_past = self.tree(f, [
+            ('rank', '番付', 110, 'w'), ('name', '四股名', 110, 'w'), ('rec', '成績', 90, 'center'),
+            ('stars', '星取表', 270, 'w'), ('note', '備考', 220, 'w'),
+        ], self.open_selected)
+        tf.pack(fill='both', expand=True)
+        rec.add(f, text='過去の番付')
+
+        f = ttk.Frame(self.nb)
+        top = ttk.Frame(f, padding=4)
+        top.pack(fill='x')
+        ttk.Label(top, text='四股名で絞り込み: ').pack(side='left')
+        self.filter_var = tk.StringVar()
+        self.filter_var.trace_add('write', lambda *a: self.refresh())
+        ttk.Entry(top, textvariable=self.filter_var, width=16).pack(side='left')
+        self.retired_var = tk.BooleanVar(value=False)
+        ttk.Checkbutton(top, text='引退力士も表示', variable=self.retired_var,
+                        command=self.refresh).pack(side='left', padx=12)
+        ttk.Label(top, text='(行をダブルクリックで詳細・編集)').pack(side='left')
+        tf, self.t_meikan = self.tree(f, [
+            ('name', '四股名', 110, 'w'), ('state', '現在', 110, 'w'), ('best', '最高位', 100, 'w'),
+            ('age', '年齢', 44, 'e'), ('from', '出身', 100, 'w'), ('style', '型', 44, 'center'),
+            ('nb', '幕内場所', 70, 'e'), ('w', '幕内勝', 60, 'e'), ('l', '幕内敗', 60, 'e'),
+            ('yusho', '優勝', 44, 'e'), ('sansho', '三賞', 44, 'e'), ('kin', '金星', 44, 'e'),
+        ], self.open_selected)
+        tf.pack(fill='both', expand=True)
+        self.nb.add(f, text='力士名鑑')
+
+    # ------------------------------------------------------------ 表示更新
+
+    def current_row(self, r, top):
+        tags = ('kyujo',) if r.kyujo else ('lead',) if r.division == '幕内' and r.wins == top and self.world.day else ()
+        return (str(r.id), (
+            r.label() + (' (カド番)' if r.kadoban else ''), r.shikona, r.wins, r.losses, r.absences or '',
+            r.stars, r.style, int(r.age), round(engine.overall(r)), cond_text(r), injury_text(r),
+            r.shusshin, r.yusho or '',
+        ), tags)
+
+    def state_text(self, r):
+        if r.active:
+            return r.label()
+        return f'{r.retire_reason}({self.world.start_year + r.retired_at // 6}年)'
+
+    def refresh(self):
+        w = self.world
+        if w.finished:
+            h = w.history[-1]
+            c = w.rikishi[h['yusho']]
+            self.status.set(f'{w.basho_name()} 終了 ― 優勝 {c.shikona}({h["label"]}) {h["w"]}勝{h["l"]}敗')
+            self.day_button.config(text='番付発表へ')
+        else:
+            self.status.set(f'{w.basho_name()} ' + (f'{w.day}日目終了' if w.day else '初日前'))
+            self.day_button.config(text='千秋楽へ' if w.day == 14 else f'{w.day + 1}日目へ')
+        name = os.path.basename(self.path) if self.path else '未保存'
+        self.title(f'大相撲シミュレーター - {name}{" *" if self.dirty else ""}')
+
+        tab = self.nb.index('current')
+        if tab == 0:
+            mk = w.active('幕内')
+            top = max(r.wins for r in mk)
+            self.fill(self.t_makuuchi, [self.current_row(r, top) for r in mk])
+        elif tab == 1:
+            self.refresh_bouts()
+        elif tab == 2:
+            self.fill(self.t_juryo, [self.current_row(r, -1) for r in w.active('十両')])
+        elif tab == 3:
+            self.news.config(state='normal')
+            self.news.delete('1.0', 'end')
+            self.news.insert('1.0', '\n'.join(w.news))
+            self.news.config(state='disabled')
+        elif tab == 4:
+            self.refresh_records()
+        else:
+            self.refresh_meikan()
+
+    def refresh_bouts(self):
+        w = self.world
+        days = [f'{d}日目' for d in range(1, w.day + 1)]
+        self.day_box.config(values=days)
+        if self.day_var.get() not in days:
+            self.day_var.set(days[-1] if days else '')
+        rs = w.active('幕内') + w.active('十両')
+        self.rik_choices = {f'{r.label()} {r.shikona}': r.id for r in rs}
+        self.rik_box.config(values=list(self.rik_choices))
+        sel = getattr(self, 'rik_id', None)
+        if sel not in self.rik_choices.values():
+            sel = self.rik_id = rs[0].id
+        r = w.rikishi[sel]
+        self.rik_var.set(f'{r.label()} {r.shikona}')
+        by_rikishi = self.bout_mode.get() == 'rikishi'
+        self.bouts_day_frame.pack_forget()
+        self.bouts_rik_frame.pack_forget()
+        (self.bouts_rik_frame if by_rikishi else self.bouts_day_frame).pack(fill='both', expand=True)
+        if by_rikishi:
+            self.refresh_rikishi_bouts(r)
+            return
+        if not days:
+            self.fill(self.t_bouts, [])
+            return
+        day = days.index(self.day_var.get()) + 1
+
+        def rec(r):
+            return stars_record(r.stars[:day])
+        rows = []
+        bouts = w.days[day - 1]
+        for div in ('十両', '幕内'):
+            rows.append((None, ('', f'― {div} ―') + ('',) * 7, ('sep',)))
+            for b in reversed([b for b in bouts if b['div'] == div]):
+                e, x = w.rikishi[b['a']], w.rikishi[b['b']]
+                e_won = b['w'] == e.id
+                fusen = b['k'] == '不戦'
+                rows.append((None, (
+                    e.label(), e.shikona, rec(e), ('□' if fusen else '○') if e_won else ('■' if fusen else '●'),
+                    b['k'], ('■' if fusen else '●') if e_won else ('□' if fusen else '○'), rec(x),
+                    x.shikona, x.label(),
+                ), (), f'{e.id}-{x.id}'))
+        self.fill(self.t_bouts, [(f'r{i}-{row[3]}' if len(row) > 3 else f'r{i}', row[1], row[2])
+                                 for i, row in enumerate(rows)])
+
+    def refresh_rikishi_bouts(self, r):
+        """選んだ力士の今場所15日間の取組"""
+        w = self.world
+        rows = []
+        for d in range(1, w.day + 1):
+            mark = r.stars[d - 1]
+            bout = next((b for b in w.days[d - 1] if r.id in (b['a'], b['b'])), None)
+            if bout is None:
+                opp = ('', '休場', '') if mark == 'や' else ('', '幕下力士', '')
+                kim = ''
+            else:
+                o = w.rikishi[bout['b'] if bout['a'] == r.id else bout['a']]
+                opp, kim = (o.label(), o.shikona, o.record()), bout['k']
+            rows.append((str(d), (f'{d}日目', mark, kim, *opp, stars_record(r.stars[:d])),
+                         ('kyujo',) if mark == 'や' else ()))
+        self.fill(self.t_rik_bouts, rows)
+
+    def select_rikishi_bouts(self, _event=None):
+        self.rik_id = self.rik_choices.get(self.rik_var.get())
+        self.bout_mode.set('rikishi')
+        self.refresh()
+
+    def bout_to_rikishi(self, tree):
+        """日別の取組をダブルクリックすると、その力士の15日間を表示する"""
+        sel = tree.selection()
+        if not sel or sel[0].count('-') < 2:
+            return
+        east, west = sel[0].split('-')[1:]
+        col = tree.identify_column(tree.winfo_pointerx() - tree.winfo_rootx())
+        self.rik_id = int(west if col in ('#6', '#7', '#8', '#9') else east)
+        self.bout_mode.set('rikishi')
+        self.refresh()
+
+    def refresh_records(self):
+        w = self.world
+        sub = self.rec_nb.index('current')
+        if sub == 1:
+            self.refresh_yokozuna()
+            return
+        if sub == 2:
+            self.refresh_annual()
+            return
+        sub = {0: 0, 3: 1, 4: 2}[sub]
+        if sub == 0:
+            rows, count = [], {}
+            for h in w.history:
+                c = w.rikishi[h['yusho']]
+                count[c.id] = count.get(c.id, 0) + 1
+                names = [', '.join(w.rikishi[i].shikona for i in h['sansho'][s]) or '―' for s in SANSHO]
+                rows.append((f'h{h["b"]}', (w.basho_name(h['b']), c.shikona, h['label'],
+                                           f'{h["w"]}勝{h["l"]}敗', count[c.id], h['playoff'], *names), ()))
+            self.fill(self.t_yusho, rows[::-1])
+        elif sub == 1:
+            fn = RANKINGS[self.rank_var.get()]
+            scored = sorted(((fn(r), r) for r in w.rikishi.values()), key=lambda x: (-x[0], x[1].id))
+            rows = [(str(r.id), (i + 1, r.shikona, v, r.best_label, self.state_text(r)), ())
+                    for i, (v, r) in enumerate(scored[:50]) if v > 0]
+            self.fill(self.t_ranking, rows)
+        else:
+            names = [w.basho_name(h['b']) for h in w.history][::-1]
+            self.past_box.config(values=names)
+            if self.past_var.get() not in names:
+                self.past_var.set(names[0] if names else '')
+            rows = []
+            if names:
+                b = len(names) - 1 - names.index(self.past_var.get())
+                es = []
+                for r in w.rikishi.values():
+                    if r.debut > b or (0 <= r.retired_at < b):
+                        continue
+                    for e in r.career:
+                        if e['b'] == b and e['div'] == '幕内':
+                            es.append((e['k'], r, e))
+                for _, r, e in sorted(es, key=lambda x: x[0]):
+                    rows.append((str(r.id), (e['label'], r.shikona, record_text(e['w'], e['l'], e['a']),
+                                             e['stars'], entry_note(e)), ('lead',) if e['yusho'] else ()))
+            self.fill(self.t_past, rows)
+
+    def refresh_yokozuna(self):
+        w = self.world
+        items = []
+        for r in w.rikishi.values():
+            if r.best_key[0] != 0:
+                continue
+            es = [e for e in r.career if e['rank'] == '横綱']
+            first = es[0]['b'] if es else w.basho_index
+            items.append((first, r.id, r, es))
+        rows = []
+        for n, (first, _, r, es) in enumerate(sorted(items, key=lambda x: x[:2]), start=1):
+            wins, losses, absences = (sum(e[k] for e in es) for k in ('w', 'l', 'a'))
+            last = w.basho_index if r.active else r.retired_at
+            promo = w.basho_name(first) + ('(開始時)' if r.career and r.career[0]['rank'] == '横綱' else '')
+            end = '現役' if r.active else w.basho_name(r.retired_at)
+            rows.append((str(r.id), (
+                n, r.shikona, r.shusshin, promo, int(r.age - (last - first) / 6), len(es),
+                record_text(wins, losses, absences) if es else '',
+                f'{wins / (wins + losses):.3f}' if wins + losses else '',
+                sum(e['yusho'] for e in es), r.yusho, end,
+            ), ('lead',) if r.active else ()))
+        self.fill(self.t_yokozuna, rows[::-1])
+
+    def refresh_annual(self):
+        w = self.world
+        rows = []
+        for year, totals in sorted(engine.annual_wins(w).items(), reverse=True):
+            leaders, best = engine.annual_leaders(w, totals)
+            t = totals[leaders[0].id]
+            others = sorted(((v[0], i) for i, v in totals.items() if v[0] < best), reverse=True)
+            second = [f'{w.rikishi[i].shikona}({v}勝)' for v, i in others if v == others[0][0]] if others else []
+            rows.append((f'{year}:{leaders[0].id}', (
+                f'{year}年', '、'.join(r.shikona for r in leaders),
+                record_text(*t) if len(leaders) == 1 else f'{best}勝', '、'.join(second),
+            ), ()))
+        self.fill(self.t_annual, rows)
+
+    def open_annual(self, tree):
+        sel = tree.selection()
+        if sel:
+            DetailWindow(self, self.world.rikishi[int(sel[0].split(':')[1])])
+
+    def refresh_meikan(self):
+        w = self.world
+        text = self.filter_var.get().strip()
+        rs = [r for r in w.rikishi.values() if (r.active or self.retired_var.get()) and text in r.shikona]
+        rs.sort(key=lambda r: (not r.active, r.key() if r.active else tuple(r.best_key), -r.yusho))
+        rows = []
+        for r in rs:
+            n, wins, losses, _ = r.makuuchi_total()
+            rows.append((str(r.id), (r.shikona, self.state_text(r), r.best_label, int(r.age), r.shusshin, r.style,
+                                     n or '', wins or '', losses or '', r.yusho or '',
+                                     sum(r.sansho.values()) or '', r.kinboshi or ''),
+                         () if r.active else ('kyujo',)))
+        self.fill(self.t_meikan, rows)
+
+    # ------------------------------------------------------------ 進行
+
+    def changed(self):
+        self.dirty = True
+        self.day_var.set('')
+        self.refresh()
+
+    def step_day(self):
+        if self.world.finished:
+            engine.next_basho(self.world, self.ask_promotion)
+            self.nb.select(3)  # 番付発表のニュースを見せる
+        else:
+            engine.advance_day(self.world)
+        self.changed()
+
+    def ask_promotion(self, kind, r, recommended):
+        """大関・横綱の昇進候補についてユーザーに諮る"""
+        n = 2 if kind == '横綱' else 3
+        es = r.career[-n:]
+        lines = [f'  {self.world.basho_name(e["b"])}  {e["label"]}  {record_text(e["w"], e["l"], e["a"])}'
+                 + (' 優勝' if e['yusho'] else ' 準優勝' if e['jun'] else '') for e in es]
+        guide = '2場所連続優勝またはそれに準ずる成績' if kind == '横綱' else '三役で直近3場所33勝(直近10勝以上)'
+        msg = (f'{r.shikona}の{kind}昇進について諮問します。\n\n' + '\n'.join(lines)
+               + f'\n\n直近{n}場所 計{sum(e["w"] for e in es)}勝\n目安: {guide}\n'
+               + ('→ 目安を満たしています' if recommended else '→ 目安にわずかに届きません')
+               + f'\n\n{kind}に昇進させますか?')
+        title = '横綱審議委員会' if kind == '横綱' else '大関昇進の諮問'
+        return messagebox.askyesno(title, msg, parent=self, default='yes' if recommended else 'no')
+
+    def run_years(self):
+        try:
+            years = self.years.get()
+        except tk.TclError:
+            return
+        self.run_basho(max(1, min(100, years)) * 6)
+
+    def run_basho(self, n):
+        self.busy = True
+        for b in self.buttons:
+            b.config(state='disabled')
+        for i in range(n):  # 1場所ずつ進めるときだけ昇進を諮問する
+            engine.finish_current_basho(self.world, self.ask_promotion if n == 1 else None)
+            if n > 1:
+                self.status.set(f'進行中… {i + 1}/{n}場所 ({self.world.basho_name()})')
+                self.update()
+        for b in self.buttons:
+            b.config(state='normal')
+        self.busy = False
+        self.changed()
+
+    # ------------------------------------------------------------ 力士の詳細・編集
+
+    def open_selected(self, tree):
+        sel = tree.selection()
+        if sel and sel[0].isdigit():
+            DetailWindow(self, self.world.rikishi[int(sel[0])])
+
+    def open_champion(self, tree):
+        sel = tree.selection()
+        if sel:
+            DetailWindow(self, self.world.rikishi[self.world.history[int(sel[0][1:])]['yusho']])
+
+    def add_rikishi(self):
+        w = self.world
+        if w.day != 0 or w.finished:
+            messagebox.showinfo('力士を追加', '力士の追加は場所前(番付発表後、初日の前)にだけ行えます。', parent=self)
+            return
+        r = engine.gen_rikishi(w, 22.0)
+        last = w.active('十両')[-1]
+        dlg = EditDialog(self, r, f'力士を追加({last.label()} {last.shikona} と入れ替わります)')
+        if dlg.ok:
+            engine.add_rikishi(w, r)
+            self.changed()
+        else:
+            w.used_names.discard(r.shikona)
+
+    # ------------------------------------------------------------ ファイル
+
+    def confirm_discard(self):
+        return not self.dirty or messagebox.askokcancel(
+            '確認', '保存していない変更があります。破棄してよろしいですか?', parent=self)
+
+    def new_world(self):
+        if self.confirm_discard():
+            self.world, self.path, self.dirty = engine.new_world(), None, False
+            self.day_var.set('')
+            self.refresh()
+
+    def open_file(self):
+        if not self.confirm_discard():
+            return
+        path = filedialog.askopenfilename(parent=self, filetypes=[('セーブデータ', '*.json')])
+        if not path:
+            return
+        try:
+            self.world = World.load(path)
+        except Exception as e:
+            messagebox.showerror('読み込み失敗', f'セーブデータを読み込めませんでした。\n{e}', parent=self)
+            return
+        self.path, self.dirty = path, False
+        self.day_var.set('')
+        self.refresh()
+
+    def save_file(self, ask=False):
+        path = self.path
+        if ask or not path:
+            path = filedialog.asksaveasfilename(
+                parent=self, defaultextension='.json', filetypes=[('セーブデータ', '*.json')],
+                initialfile=f'sumo_save_{datetime.now():%Y%m%d%H%M%S}.json')
+            if not path:
+                return
+        try:
+            self.world.save(path)
+        except OSError as e:
+            messagebox.showerror('保存失敗', f'保存できませんでした。\n{e}', parent=self)
+            return
+        self.path, self.dirty = path, False
+        self.refresh()
+
+    def on_close(self):
+        if not self.busy and self.confirm_discard():
+            self.destroy()
+
+
+class DetailWindow(tk.Toplevel):
+    def __init__(self, app, r):
+        super().__init__(app)
+        self.app, self.r = app, r
+        self.geometry(f'{int(900 * app.scale)}x{int(640 * app.scale)}')
+        self.head = tk.StringVar()
+        ttk.Label(self, textvariable=self.head, font=(FONT[0], 12), padding=8, justify='left').pack(anchor='w')
+        body = ttk.Frame(self)
+        body.pack(fill='both', expand=True, padx=8, pady=(0, 8))
+        left = ttk.Frame(body)
+        left.pack(side='left', fill='y')
+        f, self.t_abil = app.tree(left, [('k', '能力', 80, 'w'), ('cur', '現在', 50, 'e'), ('pot', '素質', 50, 'e')])
+        f.pack(fill='both', expand=True)
+        ttk.Button(left, text='編集…', command=self.edit).pack(fill='x', pady=(6, 0))
+        f, self.t_career = app.tree(body, [
+            ('b', '場所', 150, 'w'), ('rank', '番付', 100, 'w'), ('rec', '成績', 90, 'center'),
+            ('stars', '星取表', 200, 'w'), ('note', '備考', 150, 'w'),
+        ])
+        f.pack(side='left', fill='both', expand=True, padx=(8, 0))
+        self.show()
+
+    def show(self):
+        r, w = self.r, self.app.world
+        self.title(r.shikona)
+        n, wins, losses, absences = r.makuuchi_total()
+        sansho = ' '.join(f'{s}{c}' for s, c in r.sansho.items() if c) or 'なし'
+        self.head.set(
+            f'{r.shikona}  {self.app.state_text(r)}  最高位 {r.best_label}\n'
+            f'{r.shusshin}出身  {int(r.age)}歳  {r.height}cm {r.weight}kg  {r.style}相撲  '
+            f'実力 {engine.overall(r):.0f}  全盛期 {r.peak_age:.0f}歳前後\n'
+            f'幕内 {n}場所 {record_text(wins, losses, absences)}  優勝 {r.yusho}回  三賞 {sansho}  '
+            f'金星 {r.kinboshi}  最多連勝 {r.best_streak}')
+        App.fill(self.t_abil, [(k, (ABIL_JP[k], round(r.cur[k]), round(r.pot[k])), ()) for k in ABILS])
+        rows = [(str(i), (w.basho_name(e['b']), e['label'], record_text(e['w'], e['l'], e['a']), e['stars'],
+                          entry_note(e)), ('lead',) if e['yusho'] else ()) for i, e in enumerate(r.career)]
+        App.fill(self.t_career, rows[::-1])
+
+    def edit(self):
+        if EditDialog(self, self.r, f'{self.r.shikona} を編集').ok:
+            self.show()
+            self.app.changed()
+
+
+class EditDialog(tk.Toplevel):
+    """力士の編集。OK で力士オブジェクトを書き換え、self.ok が True になる。"""
+
+    def __init__(self, parent, r, title):
+        super().__init__(parent)
+        self.r, self.ok = r, False
+        self.title(title)
+        self.resizable(False, False)
+        frm = ttk.Frame(self, padding=12)
+        frm.pack()
+        self.vars = {}
+        fields = [('shikona', '四股名', r.shikona), ('shusshin', '出身', r.shusshin), ('age', '年齢', round(r.age, 1)),
+                  ('height', '身長 (cm)', r.height), ('weight', '体重 (kg)', r.weight),
+                  ('peak_age', '全盛期の年齢', round(r.peak_age, 1)), ('injury', '怪我 (0=なし)', round(r.injury, 1))]
+        for i, (key, label, value) in enumerate(fields):
+            ttk.Label(frm, text=label).grid(row=i, column=0, sticky='w', pady=2)
+            self.vars[key] = tk.StringVar(value=str(value))
+            ttk.Entry(frm, textvariable=self.vars[key], width=14).grid(row=i, column=1, sticky='w', padx=6)
+        row = len(fields)
+        ttk.Label(frm, text='型').grid(row=row, column=0, sticky='w', pady=2)
+        self.vars['style'] = tk.StringVar(value=r.style)
+        ttk.Combobox(frm, textvariable=self.vars['style'], values=STYLES, state='readonly',
+                     width=11).grid(row=row, column=1, sticky='w', padx=6)
+        ttk.Label(frm, text='能力 (1〜100)').grid(row=0, column=2, padx=(24, 6))
+        ttk.Label(frm, text='現在').grid(row=0, column=3)
+        ttk.Label(frm, text='素質').grid(row=0, column=4)
+        for i, k in enumerate(ABILS, start=1):
+            ttk.Label(frm, text=ABIL_JP[k]).grid(row=i, column=2, sticky='w', padx=(24, 6))
+            for col, src in ((3, r.cur), (4, r.pot)):
+                v = self.vars[f'{col}{k}'] = tk.StringVar(value=str(round(src[k])))
+                ttk.Spinbox(frm, from_=1, to=100, textvariable=v, width=5).grid(row=i, column=col, padx=3)
+        ttk.Label(frm, text='※「現在」は場所ごとに「素質」へ向かって成長し、\n   全盛期の2年後から衰えます。',
+                  foreground='#555555').grid(row=row, column=2, columnspan=3, sticky='w', padx=(24, 0))
+        btns = ttk.Frame(frm)
+        btns.grid(row=row + 1, column=0, columnspan=5, sticky='e', pady=(12, 0))
+        ttk.Button(btns, text='OK', command=self.apply).pack(side='left', padx=4)
+        ttk.Button(btns, text='キャンセル', command=self.destroy).pack(side='left')
+        self.bind('<Return>', lambda e: self.apply())
+        self.bind('<Escape>', lambda e: self.destroy())
+        self.transient(parent)
+        self.grab_set()
+        self.wait_window()
+
+    def apply(self):
+        v = {k: var.get().strip() for k, var in self.vars.items()}
+        try:
+            if not v['shikona']:
+                raise ValueError('四股名を入力してください')
+            nums = {
+                'age': (float, 15, 45), 'height': (int, 150, 230), 'weight': (int, 70, 300),
+                'peak_age': (float, 20, 40), 'injury': (float, 0, 40),
+            }
+            parsed = {}
+            for key, (typ, lo, hi) in nums.items():
+                parsed[key] = typ(float(v[key]))
+                if not lo <= parsed[key] <= hi:
+                    name = {'age': '年齢', 'height': '身長', 'weight': '体重', 'peak_age': '全盛期の年齢',
+                            'injury': '怪我'}[key]
+                    raise ValueError(f'{name}は {lo}〜{hi} の範囲で入力してください')
+            abil = {}
+            for key in v:
+                if key[1:] in ABILS:
+                    abil[key] = float(v[key])
+                    if not 1 <= abil[key] <= 100:
+                        raise ValueError('能力は 1〜100 の範囲で入力してください')
+        except ValueError as e:
+            messagebox.showerror('入力エラー', str(e), parent=self)
+            return
+        r = self.r
+        r.shikona, r.shusshin, r.style = v['shikona'], v['shusshin'], v['style']
+        # 小数部は場所ごとの加齢で変わるため、表示値から動かしたときだけ上書きする
+        for key, value in parsed.items():
+            if value != round(getattr(r, key), 1):
+                setattr(r, key, value)
+        for key, value in abil.items():
+            target = r.cur if key[0] == '3' else r.pot
+            if value != round(target[key[1:]]):
+                target[key[1:]] = value
+        self.ok = True
+        self.destroy()
+
+
+def main():
+    try:  # 高DPI画面で文字がぼやけないようにする
+        import ctypes
+        ctypes.windll.shcore.SetProcessDpiAwareness(1)
+    except Exception:
+        pass
+    App().mainloop()

@@ -1,0 +1,90 @@
+"""画面なしで長期間シミュレーションし、整合性チェックとバランス統計を出力する。
+
+使い方: python tools/simtest.py [年数] [シード]
+"""
+import collections
+import os
+import sys
+import tempfile
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.stdout.reconfigure(encoding='utf-8')
+
+from sumo import engine  # noqa: E402
+from sumo.model import World  # noqa: E402
+
+
+def check(world):
+    mk, jr = world.active('幕内'), world.active('十両')
+    assert len(mk) == engine.MAKUUCHI_SIZE, len(mk)
+    assert len(jr) == engine.JURYO_SIZE, len(jr)
+    keys = [r.key() for r in mk + jr]
+    assert len(set(keys)) == len(keys), '番付の重複'
+    for r in mk + jr:
+        assert len(r.stars) == world.day, (r.shikona, r.stars, world.day)
+        assert r.wins + r.losses + r.absences == world.day
+        assert len(set(r.opponents)) == len(r.opponents), f'再戦: {r.shikona}'
+
+
+def main():
+    years = int(sys.argv[1]) if len(sys.argv) > 1 else 50
+    seed = int(sys.argv[2]) if len(sys.argv) > 2 else 1
+    w = engine.new_world(seed)
+    champ_wins, champ_rank = collections.Counter(), collections.Counter()
+    n_y, n_o, playoffs, entrants, retire_age, moves_bad = [], [], 0, 0, [], 0
+    top_wins = collections.defaultdict(list)
+    t0 = time.time()
+    for b in range(years * 6):
+        check(w)
+        while not w.finished:
+            engine.advance_day(w)
+            check(w)
+        h = w.history[-1]
+        champ_wins[h['w']] += 1
+        champ_rank[h['label'][1:3]] += 1
+        playoffs += bool(h['playoff'])
+        for r in w.active('幕内'):
+            if r.rank in ('横綱', '大関', '関脇', '小結') and not r.absences:
+                top_wins[r.rank].append(r.wins)
+        n_y.append(sum(r.rank == '横綱' for r in w.active()))
+        n_o.append(sum(r.rank == '大関' for r in w.active()))
+        before = {r.id: (r.key(), r.wins) for r in w.active() if r.rank in ('前頭', '十両')}
+        engine.advance_day(w)  # 番付発表
+        entrants += sum(1 for s in w.news if s.startswith('新十両'))
+        for r in w.rikishi.values():
+            if r.retired_at == w.basho_index - 1 and r.retire_reason == '引退':
+                retire_age.append(r.age)
+            if r.active and r.id in before and r.rank in ('前頭', '十両'):
+                k, wins = before[r.id]
+                moves_bad += (wins >= 8 and r.key() > k) or (wins < 8 and r.key() < k)
+    dt = time.time() - t0
+    n = years * 6
+    print(f'{years}年 ({n}場所) {dt:.1f}秒  1場所あたり {dt / n * 1000:.0f}ms')
+    print('優勝成績:', dict(sorted(champ_wins.items())))
+    print('優勝者の地位:', dict(champ_rank), ' 決定戦:', playoffs)
+    print(f'横綱 平均{sum(n_y) / n:.2f}人 (0人の場所 {n_y.count(0)}, 最大 {max(n_y)})'
+          f' / 大関 平均{sum(n_o) / n:.2f}人 (0人 {n_o.count(0)}, 最大 {max(n_o)})')
+    for k, v in top_wins.items():
+        print(f'  {k} 皆勤時の平均 {sum(v) / len(v):.2f}勝')
+    print(f'新十両 {entrants / n:.2f}人/場所  引退年齢 平均{sum(retire_age) / len(retire_age):.1f}歳'
+          f'  不自然な番付移動 {moves_bad}件')
+    print('優勝回数上位:', [(r.shikona, r.yusho, r.best_label) for r in
+                      sorted(w.rikishi.values(), key=lambda r: -r.yusho)[:8]])
+    print('横綱経験者:', sum(1 for r in w.rikishi.values() if r.best_key[0] == 0),
+          ' 大関止まり:', sum(1 for r in w.rikishi.values() if r.best_key[0] == 1),
+          ' 力士総数:', len(w.rikishi))
+    print('現在の幕内上位:')
+    for r in w.active('幕内')[:12]:
+        print(f'  {r.label():6} {r.shikona:6} {int(r.age)}歳 総合{engine.overall(r):.0f} {r.record()} {r.stars}')
+
+    path = os.path.join(tempfile.gettempdir(), 'sumo_simtest.json')
+    w.save(path)
+    w2 = World.load(path)
+    assert w2.to_dict() == w.to_dict(), 'セーブ/ロードで内容が変化'
+    print(f'セーブ/ロード OK ({os.path.getsize(path) / 1e6:.1f}MB)')
+    os.remove(path)
+
+
+if __name__ == '__main__':
+    main()

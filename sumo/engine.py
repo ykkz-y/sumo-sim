@@ -1,0 +1,772 @@
+"""シミュレーション本体: 力士生成・取組・取組編成・番付編成・世代交代"""
+import bisect
+import math
+import random
+
+from . import data
+from .model import ABILS, RANK_ORDER, SANSHO, Rikishi, World
+
+MAKUUCHI_SIZE = 42
+JURYO_SIZE = 28
+SCALE = 8.5             # 実力差 → 勝率の変換幅 (差10で約76%)
+MAKUSHITA_LEVEL = 50.0  # 十両が奇数のとき相手になる幕下力士の実力
+KYUJO_MID = 13.0        # 場所中にこれ以上の怪我で途中休場
+KYUJO_START = 14.0      # 場所前にこれ以上の怪我が残っていれば全休
+
+STYLE_W = {
+    '押し': {'oshi': .45, 'yotsu': .05, 'waza': .10, 'speed': .20, 'power': .20},
+    '四つ': {'oshi': .10, 'yotsu': .45, 'waza': .10, 'speed': .10, 'power': .25},
+    '技': {'oshi': .10, 'yotsu': .15, 'waza': .40, 'speed': .25, 'power': .10},
+}
+STYLE_BIAS = {
+    '押し': {'oshi': 7, 'yotsu': -7, 'waza': -3, 'speed': 2, 'power': 1},
+    '四つ': {'oshi': -6, 'yotsu': 7, 'waza': 0, 'speed': -3, 'power': 3},
+    '技': {'oshi': -4, 'yotsu': 0, 'waza': 9, 'speed': 5, 'power': -6},
+}
+# 押しは技に強く、技は四つに強く、四つは押しに強い
+STYLE_ADV = {('押し', '技'), ('技', '四つ'), ('四つ', '押し')}
+DECLINE = {'speed': 1.3, 'power': 1.0, 'oshi': 1.0, 'yotsu': 0.9, 'waza': 0.6, 'mental': 0.2}
+
+
+def clamp(v, lo, hi):
+    return max(lo, min(hi, v))
+
+
+def overall(r):
+    return sum(r.cur[k] * v for k, v in STYLE_W[r.style].items())
+
+
+# ---------------------------------------------------------------- 力士生成
+
+def gen_name(world):
+    rng = world.rng
+    while True:
+        name = rng.choice(data.PREFIX) + rng.choice(data.SUFFIX)
+        if name not in world.used_names and name not in data.BLOCKED_NAMES and len(name) <= 5:
+            world.used_names.add(name)
+            return name
+
+
+def rand_talent(rng):
+    """素質。大半は平凡で、まれに突出した力士が現れる (指数分布)"""
+    return clamp(58 + rng.expovariate(1 / 7), 50, 99)
+
+
+def gen_rikishi(world, age, talent=None):
+    rng = world.rng
+    talent = rand_talent(rng) if talent is None else talent
+    style = rng.choices(['押し', '四つ', '技'], [45, 40, 15])[0]
+    pot = {k: clamp(talent + STYLE_BIAS[style].get(k, 0) + rng.gauss(0, 4), 20, 99) for k in ABILS}
+    pot['mental'] = clamp(rng.gauss(talent * 0.5 + 25, 10), 20, 99)
+    weight = {'押し': rng.gauss(168, 14), '四つ': rng.gauss(162, 12), '技': rng.gauss(132, 11)}[style]
+    r = Rikishi(
+        id=world.next_id, shikona=gen_name(world),
+        shusshin=rng.choices([s for s, _ in data.SHUSSHIN], [w for _, w in data.SHUSSHIN])[0],
+        age=age, height=int(clamp(rng.gauss(184, 6), 168, 204)), weight=int(clamp(weight, 100, 230)),
+        style=style, cur=dict(pot), pot=pot, peak_age=rng.uniform(26, 30.5), debut=world.basho_index,
+    )
+    world.next_id += 1
+    # 年齢に応じた現在の能力
+    for k in ABILS:
+        if age < r.peak_age:
+            r.cur[k] = pot[k] - 18 * 0.94 ** ((age - 18) * 6)
+        elif age > r.peak_age + 2:
+            t = age - r.peak_age - 2
+            r.cur[k] = pot[k] - (1.2 * t + 0.24 * t * t) * DECLINE[k]
+        r.cur[k] = clamp(r.cur[k], 1, 100)
+    return r
+
+
+def new_world(seed=None):
+    w = World()
+    if seed is not None:
+        w.seed = seed
+        w.rng = random.Random(seed)
+    rng = w.rng
+    cands = [gen_rikishi(w, rng.uniform(20, 35.5)) for _ in range(125)]
+    cands.sort(key=overall, reverse=True)
+    for r in cands[MAKUUCHI_SIZE + JURYO_SIZE:]:
+        w.used_names.discard(r.shikona)
+    chosen = cands[:MAKUUCHI_SIZE + JURYO_SIZE]
+    slots = [('横綱', 2), ('大関', 3), ('関脇', 2), ('小結', 2), ('前頭', MAKUUCHI_SIZE - 9), ('十両', JURYO_SIZE)]
+    i = 0
+    for rank, n in slots:
+        for j in range(n):
+            r = chosen[i]
+            r.rank, r.num, r.side = rank, j // 2 + 1, '東西'[j % 2]
+            r.division = '十両' if rank == '十両' else '幕内'
+            r.update_best()
+            w.rikishi[r.id] = r
+            i += 1
+    start_basho(w)
+    w.news.insert(0, f'{w.basho_name()} 番付発表')
+    return w
+
+
+def add_rikishi(world, r):
+    """場所前に力士を追加する。十両最下位の力士と入れ替える。"""
+    last = world.active('十両')[-1]
+    r.rank, r.num, r.side, r.division = last.rank, last.num, last.side, '十両'
+    r.debut = world.basho_index
+    r.update_best()
+    retire(world, last, '幕下陥落')
+    world.rikishi[r.id] = r
+    world.used_names.add(r.shikona)
+
+
+# ---------------------------------------------------------------- 一番の勝敗
+
+def affinity(seed, a, b):
+    """力士の組み合わせごとに固定の相性 (aから見た値)"""
+    lo, hi = min(a, b), max(a, b)
+    v = (((lo * 73856093) ^ (hi * 19349663) ^ (seed * 83492791)) % 2001) / 2000 * 5 - 2.5
+    return v if a == lo else -v
+
+
+def h2h_key(a, b):
+    return f'{min(a, b)}-{max(a, b)}'
+
+
+def h2h_term(world, a, b):
+    """過去の対戦成績による得意・苦手 (aから見た値)"""
+    rec = world.h2h.get(h2h_key(a.id, b.id))
+    if not rec:
+        return 0.0
+    diff = rec[0] - rec[1] if a.id < b.id else rec[1] - rec[0]
+    return clamp(diff * 0.25, -1.5, 1.5)
+
+
+def strength(r, opp, day, leader):
+    s = overall(r) + r.condition - r.injury + (r.weight - 150) * 0.03 + (r.cur['mental'] - 50) * 0.02
+    if opp is not None and (r.style, opp.style) in STYLE_ADV:
+        s += 2.0
+    under_pressure = ((day >= 12 and r.division == '幕内' and r.wins >= leader - 1)
+                      or (day == 15 and r.wins == 7)
+                      or (r.kadoban and r.wins == 7))
+    if under_pressure:
+        s += (r.cur['mental'] - 50) * 0.08
+    return s
+
+
+def bout_prob(world, a, b, day, leader):
+    d = strength(a, b, day, leader) - strength(b, a, day, leader)
+    d += affinity(world.seed, a.id, b.id) + h2h_term(world, a, b)
+    return 1 / (1 + math.exp(-d / SCALE))
+
+
+def pick_kimarite(w, rng):
+    g = {'押し': w.cur['oshi'], '四つ': w.cur['yotsu'], '技': w.cur['waza'] * 0.6}
+    g[w.style] *= 2.2
+    group = rng.choices(list(g), list(g.values()))[0]
+    ks = data.KIMARITE[group]
+    return rng.choices([k for k, _ in ks], [v for _, v in ks])[0]
+
+
+def roll_injury(world, r, day):
+    rng = world.rng
+    p = 0.0035
+    if r.age > 26:
+        p *= 1 + (r.age - 26) * 0.06
+    p *= 1 + r.injury / 25
+    if r.weight > 165:
+        p *= 1 + (r.weight - 165) / 150
+    if rng.random() >= p:
+        return
+    sev = min(35.0, rng.expovariate(1 / 8) + 2)
+    r.injury += sev
+    if sev >= 22:  # 大怪我は後遺症が残る
+        for k in ('speed', 'power'):
+            loss = rng.uniform(1, 4)
+            r.pot[k] = clamp(r.pot[k] - loss, 1, 100)
+            r.cur[k] = clamp(r.cur[k] - loss, 1, 100)
+    if r.injury >= KYUJO_MID and day < 15:
+        r.fusen_pending = True
+        if r.division == '幕内':
+            world.news.append(f'{day}日目: {r.shikona}({r.label()})が負傷、{day + 1}日目から休場')
+
+
+def apply_result(world, w, l, fusen):
+    w.wins += 1
+    l.losses += 1
+    w.stars += '□' if fusen else '○'
+    l.stars += '■' if fusen else '●'
+    w.opponents.append(l.id)
+    l.opponents.append(w.id)
+    w.streak += 1
+    w.best_streak = max(w.best_streak, w.streak)
+    l.streak = 0
+    if not fusen:
+        rec = world.h2h.setdefault(h2h_key(w.id, l.id), [0, 0])
+        rec[0 if w.id < l.id else 1] += 1
+        if w.rank == '前頭' and l.rank == '横綱':
+            w.kinboshi += 1
+            w.kin_now += 1
+
+
+def play(world, a, b, day, leader, division):
+    """一番取らせて取組結果の辞書を返す。両者休場なら None。"""
+    rng = world.rng
+    if a.fusen_pending and b.fusen_pending:
+        for r in (a, b):
+            r.stars += 'や'
+            r.absences += 1
+        return None
+    if a.side == '西' and b.side == '東':
+        a, b = b, a
+    if a.fusen_pending or b.fusen_pending:
+        w, l = (b, a) if a.fusen_pending else (a, b)
+        apply_result(world, w, l, True)
+        return {'a': a.id, 'b': b.id, 'w': w.id, 'k': '不戦', 'div': division}
+    w, l = (a, b) if rng.random() < bout_prob(world, a, b, day, leader) else (b, a)
+    apply_result(world, w, l, False)
+    roll_injury(world, a, day)
+    roll_injury(world, b, day)
+    return {'a': a.id, 'b': b.id, 'w': w.id, 'k': pick_kimarite(w, rng), 'div': division}
+
+
+# ---------------------------------------------------------------- 取組編成
+
+class _Budget(Exception):
+    pass
+
+
+def make_pairs(rs, day):
+    """番付順に並んだ力士(偶数人)から、その日の取組を決める。
+
+    序盤は番付の近い者同士、後半は成績の近い者同士を当てる。
+    役力士同士の対戦は番付が上位の組み合わせほど終盤に回す。
+    """
+    idx = {r.id: i for i, r in enumerate(rs)}
+    n_san = sum(1 for r in rs if RANK_ORDER[r.rank] <= 3)
+
+    def cost(a, b):
+        ia, ib = idx[a.id], idx[b.id]
+        if ia < n_san and ib < n_san:
+            target = 15 - (ia + ib - 1)
+            if day >= target:
+                return -50 - (day - target) * 2
+            return 30 + (target - day) * 4
+        c = abs(ia - ib)
+        if day >= 8:
+            c = c * max(0.25, 1 - (day - 7) * 0.1) + abs(a.wins - b.wins) * (day - 7) * 1.2
+        return c
+
+    def solve(remaining, allow_rematch, budget):
+        if not remaining:
+            return []
+        budget[0] -= 1
+        if budget[0] < 0:
+            raise _Budget()
+        # 対戦可能な相手が最も少ない力士から決める (同数なら番付上位から)
+        a = remaining[0]
+        if not allow_rematch:
+            ids = {r.id for r in remaining}
+            a = min(remaining, key=lambda r: len(ids.difference(r.opponents)))
+        rest = [x for x in remaining if x is not a]
+        cands = []
+        for b in rest:
+            rematch = b.id in a.opponents
+            if rematch and not allow_rematch:
+                continue
+            cands.append((cost(a, b) + (500 if rematch else 0), idx[b.id], b))
+        cands.sort(key=lambda c: c[:2])
+        for _, _, b in cands[:10]:
+            res = solve([x for x in rest if x is not b], allow_rematch, budget)
+            if res is not None:
+                return [(a, b)] + res
+        return None
+
+    def improve(pairs):
+        """2組の相手を入れ替えて不自然な取組を減らす"""
+        def ok(a, b):
+            return b.id not in a.opponents
+        for _ in range(20):
+            changed = False
+            for i in range(len(pairs)):
+                for j in range(i + 1, len(pairs)):
+                    (a, b), (c, d) = pairs[i], pairs[j]
+                    now = cost(a, b) + cost(c, d)
+                    for p, q in (((a, c), (b, d)), ((a, d), (b, c))):
+                        if ok(*p) and ok(*q) and cost(*p) + cost(*q) < now - 1e-9:
+                            pairs[i], pairs[j] = p, q
+                            (a, b), (c, d) = p, q
+                            now = cost(a, b) + cost(c, d)
+                            changed = True
+            if not changed:
+                break
+        # 番付上位の力士が出る取組ほど先頭に (表示では逆順にして結びの一番にする)
+        return sorted(pairs, key=lambda p: min(idx[p[0].id], idx[p[1].id]))
+
+    for allow in (False, True):
+        try:
+            res = solve(list(rs), allow, [4000])
+        except _Budget:
+            res = None
+        if res is not None:
+            return improve(res)
+    return [(rs[i], rs[i + 1]) for i in range(0, len(rs), 2)]
+
+
+# ---------------------------------------------------------------- 場所の進行
+
+def advance_day(world):
+    """1日進める。千秋楽終了後に呼ぶと次の場所の番付発表になる。"""
+    if world.finished:
+        next_basho(world)
+        return
+    day = world.day + 1
+    mk, jr = world.active('幕内'), world.active('十両')
+    pending = [r for r in mk + jr if r.fusen_pending]
+    for r in mk + jr:
+        if r.kyujo:
+            r.stars += 'や'
+            r.absences += 1
+    m_act = [r for r in mk if not r.kyujo]
+    j_act = [r for r in jr if not r.kyujo]
+    if len(m_act) % 2 == 1 and j_act:  # 幕内が奇数なら十両上位から1人借りる
+        m_act.append(j_act.pop(0))
+    leader = max((r.wins for r in mk), default=0)
+    bouts = []
+    for a, b in make_pairs(m_act, day):
+        bout = play(world, a, b, day, leader, '幕内')
+        if bout:
+            bouts.append(bout)
+    odd = j_act.pop() if len(j_act) % 2 == 1 else None
+    for a, b in make_pairs(j_act, day):
+        bout = play(world, a, b, day, leader, '十両')
+        if bout:
+            bouts.append(bout)
+    if odd is not None:  # 十両が奇数なら幕下力士と対戦 (相手は記録しない)
+        if odd.fusen_pending:
+            odd.losses += 1
+            odd.stars += '■'
+        else:
+            p = 1 / (1 + math.exp(-(strength(odd, None, day, leader) - MAKUSHITA_LEVEL) / SCALE))
+            if world.rng.random() < p:
+                odd.wins += 1
+                odd.stars += '○'
+            else:
+                odd.losses += 1
+                odd.stars += '●'
+    for r in pending:
+        r.fusen_pending = False
+        r.kyujo = True
+    world.days.append(bouts)
+    world.day = day
+    if day == 15:
+        finish_basho(world)
+
+
+def run_playoff(world, cands):
+    """優勝決定戦。(優勝者, 説明) を返す。"""
+    rng = world.rng
+
+    def fight(a, b):
+        return (a, b) if rng.random() < bout_prob(world, a, b, 16, 99) else (b, a)
+
+    cands = list(cands)
+    rng.shuffle(cands)
+    names = '・'.join(r.shikona for r in sorted(cands, key=Rikishi.key))
+    while len(cands) > 3:  # 4人以上はトーナメントで絞る
+        nxt = [cands.pop()] if len(cands) % 2 == 1 else []
+        for i in range(0, len(cands), 2):
+            nxt.append(fight(cands[i], cands[i + 1])[0])
+        cands = nxt
+    if len(cands) == 2:
+        champ = fight(*cands)[0]
+    elif len(cands) == 3:  # 巴戦: 2連勝した者が優勝
+        winner, challenger = fight(cands[0], cands[1])
+        waiting = cands[2]
+        while True:
+            w, l = fight(winner, waiting)
+            if w is winner:
+                break
+            winner, challenger, waiting = w, l, challenger
+        champ = winner
+    else:
+        champ = cands[0]
+    kind = '巴戦' if names.count('・') == 2 else '決定戦'
+    return champ, f'{kind}({names})'
+
+
+def finish_basho(world):
+    mk = world.active('幕内')
+    top = max(r.wins for r in mk)
+    cands = [r for r in mk if r.wins == top]
+    playoff = ''
+    if len(cands) > 1:
+        champ, playoff = run_playoff(world, cands)
+        jun = [r for r in cands if r is not champ]
+    else:
+        champ = cands[0]
+        second = max(r.wins for r in mk if r is not champ)
+        jun = [r for r in mk if r.wins == second and r is not champ]
+    champ.yusho += 1
+
+    # 三賞: 関脇以下で勝ち越した力士が対象
+    beaten = {}
+    for bouts in world.days:
+        for b in bouts:
+            if b['k'] != '不戦':
+                beaten.setdefault(b['w'], []).append(b['a'] if b['w'] == b['b'] else b['b'])
+    elig = [r for r in mk if RANK_ORDER[r.rank] >= 2 and r.wins >= 8]
+    sansho = {s: [] for s in SANSHO}
+
+    def shukun_score(r):
+        score = 0
+        for oid in beaten.get(r.id, []):
+            o = world.rikishi[oid]
+            score += (3 if o.rank == '横綱' else 0) + (3 if o is champ else 0) + (1 if o.rank == '大関' else 0)
+        return score
+    if champ in elig:
+        sansho['殊勲賞'].append(champ)
+    best = max((r for r in elig if r is not champ), key=lambda r: (shukun_score(r), r.wins), default=None)
+    if best is not None and shukun_score(best) >= 3 and best.wins >= 9:
+        sansho['殊勲賞'].append(best)
+
+    def is_new(r):
+        return not any(e['div'] == '幕内' for e in r.career)
+    kanto = [r for r in elig if r.wins >= 11 or (r.wins >= 10 and is_new(r))]
+    sansho['敢闘賞'] = sorted(kanto, key=lambda r: -r.wins)[:2]
+    waza_top = sorted(mk, key=lambda r: -r.cur['waza'])[:8]
+    gino = [r for r in elig if r.wins >= 9 and r in waza_top]
+    if gino:
+        sansho['技能賞'].append(max(gino, key=lambda r: (r.wins, r.cur['waza'])))
+
+    for s, rs in sansho.items():
+        for r in rs:
+            r.sansho[s] += 1
+    for r in world.active():
+        r.career.append({
+            'b': world.basho_index, 'label': r.label(), 'rank': r.rank, 'div': r.division,
+            'k': list(r.key()), 'w': r.wins, 'l': r.losses, 'a': r.absences, 'stars': r.stars,
+            'yusho': r is champ, 'jun': r in jun, 'kin': r.kin_now,
+            'sansho': [s for s in SANSHO if r in sansho[s]],
+        })
+    world.history.append({
+        'b': world.basho_index, 'yusho': champ.id, 'label': champ.label(), 'w': champ.wins,
+        'l': champ.losses, 'playoff': playoff, 'jun': [r.id for r in jun],
+        'sansho': {s: [r.id for r in rs] for s, rs in sansho.items()},
+    })
+    world.finished = True
+    world.news.append(f'優勝: {champ.shikona}({champ.label()}) {champ.record()} {champ.yusho}回目'
+                      + (f' ※{playoff}' if playoff else ''))
+    for s in SANSHO:
+        world.news.append(f'{s}: ' + ('、'.join(f'{r.shikona}({r.record()})' for r in sansho[s]) or '該当なし'))
+    if world.basho_index % 6 == 5:  # 九州場所で年間最多勝を発表
+        year = world.start_year + world.basho_index // 6
+        totals = annual_wins(world).get(year)
+        if totals:
+            leaders, best = annual_leaders(world, totals)
+            world.news.append(f'{year}年 年間最多勝: ' + '、'.join(r.shikona for r in leaders) + f' {best}勝')
+
+
+# ---------------------------------------------------------------- 場所間の処理
+
+def retire(world, r, reason):
+    r.active = False
+    r.retired_at = world.basho_index
+    r.retire_reason = reason
+    sid = str(r.id)
+    for k in [k for k in world.h2h if sid in k.split('-')]:
+        del world.h2h[k]
+
+
+def decide_retirements(world, news):
+    rng = world.rng
+    for r in world.active():
+        make_koshi = r.wins < 8
+        retiring = False
+        if r.rank == '横綱':
+            ys = [e for e in r.career if e['rank'] == '横綱']
+            if len(ys) >= 3 and all(e['w'] < 10 for e in ys[-3:]) and r.age >= 29:
+                retiring = True
+            elif len(ys) >= 2 and all(e['w'] < 8 for e in ys[-2:]) and r.age >= 33:
+                retiring = True
+        else:
+            p = 0.0
+            if r.age >= 40:
+                p = 1.0
+            elif r.division == '十両':
+                if make_koshi and any(e['rank'] in ('横綱', '大関') for e in r.career):
+                    p = 0.7
+                elif r.age >= 35:
+                    p = 0.6 if make_koshi else 0.2
+                elif r.age >= 32 and make_koshi:
+                    p = 0.25
+            elif make_koshi:
+                if r.age >= 37:
+                    p = 0.35
+                elif r.age >= 34 and r.wins <= 4:
+                    p = 0.15
+            if r.injury >= 25 and r.age >= 31:
+                p += 0.3
+            retiring = rng.random() < p
+        if retiring:
+            news.append(f'引退: {r.shikona}({r.label()}、{int(r.age)}歳、最高位{r.best_label})')
+            retire(world, r, '引退')
+
+
+def yokozuna_status(r):
+    """横綱昇進の判定。'standard'(2場所連続優勝またはそれに準ずる)/'borderline'(諮問候補)/None"""
+    es = r.career[-2:]
+    if len(es) < 2 or any(e['rank'] != '大関' for e in es):
+        return None
+    prev, last = es
+    if last['yusho'] and (prev['yusho'] or (prev['jun'] and prev['w'] >= 13)):
+        return 'standard'
+    if last['jun'] and last['w'] >= 13 and prev['yusho']:
+        return 'standard'
+    if ((last['yusho'] and prev['w'] >= 12)
+            or (last['jun'] and last['w'] >= 12 and prev['yusho'])
+            or (last['jun'] and last['w'] >= 13 and prev['jun'] and prev['w'] >= 13)):
+        return 'borderline'
+    return None
+
+
+def ozeki_status(r):
+    """大関昇進の判定。'standard'(三役で直近3場所33勝・直近10勝以上)/'borderline'(諮問候補)/None"""
+    es = r.career[-3:]
+    if len(es) < 3 or any(e['rank'] not in ('関脇', '小結') or e['w'] < 8 for e in es):
+        return None
+    total, last = sum(e['w'] for e in es), es[-1]['w']
+    if total >= 33 and last >= 10:
+        return 'standard'
+    if (total >= 31 and last >= 10) or (total >= 34 and last >= 9):
+        return 'borderline'
+    return None
+
+
+def make_banzuke(world, news, decide=None):
+    """decide(kind, r, recommended) -> bool を渡すと昇進候補ごとに判断を仰ぐ。
+    None なら目安を満たした場合のみ昇進させる。"""
+    rng = world.rng
+    act = world.active()
+    old_key = {r.id: r.key() for r in act}
+    old_div = {r.id: r.division for r in act}
+    n_mae_old = sum(1 for r in act if r.rank == '前頭')
+
+    def net(r):
+        return r.wins - r.losses - r.absences
+
+    def by_result(rs):
+        return sorted(rs, key=lambda r: (-r.wins, old_key[r.id]))
+
+    def consult(kind, r, status):
+        if status is None:
+            return False
+        ok = status == 'standard' if decide is None else decide(kind, r, status == 'standard')
+        if not ok and decide is not None:
+            news.append(f'{kind}昇進見送り: {r.shikona}')
+        return ok
+
+    yokozuna = by_result(r for r in act if r.rank == '横綱')
+    ozeki, demoted, new_yokozuna, new_ozeki = [], [], [], []
+    for r in (r for r in act if r.rank == '大関'):
+        if consult('横綱', r, yokozuna_status(r)):
+            new_yokozuna.append(r)
+            r.kadoban = False
+            news.append(f'新横綱: {r.shikona}')
+        elif r.wins < 8 and r.kadoban:
+            demoted.append(r)
+            r.kadoban, r.ozeki_return = False, True
+            news.append(f'大関陥落: {r.shikona}(来場所10勝以上で復帰)')
+        else:
+            r.kadoban = r.wins < 8
+            ozeki.append(r)
+            if r.kadoban:
+                news.append(f'カド番: {r.shikona}')
+
+    sekiwake, kom_keep, sek78, pool, base = list(demoted), [], [], [], {}
+    for r in (r for r in act if r.rank in ('関脇', '小結')):
+        if r.rank == '関脇' and r.ozeki_return:
+            r.ozeki_return = False
+            if r.wins >= 10:
+                new_ozeki.append(r)
+                news.append(f'大関復帰: {r.shikona}')
+                continue
+        if consult('大関', r, ozeki_status(r)):
+            new_ozeki.append(r)
+            news.append(f'新大関: {r.shikona}')
+        elif r.rank == '関脇':
+            if r.wins >= 8:
+                sekiwake.append(r)
+            elif r.wins == 7:
+                sek78.append(r)
+            else:
+                pool.append(r)
+                base[r.id] = -4
+        elif r.wins >= 11:
+            sekiwake.append(r)
+        elif r.wins >= 8:
+            kom_keep.append(r)
+        else:
+            pool.append(r)
+            base[r.id] = -2
+    for r in act:
+        if r.rank in ('前頭', '十両'):
+            pool.append(r)
+            base[r.id] = (n_mae_old if r.rank == '十両' else 0) + 2 * (r.num - 1) + (r.side == '西')
+
+    # 想定位置: 勝ち越し/負け越し1つにつき1枚(2つ分)上下
+    pos = {r.id: base[r.id] - 2 * net(r) for r in pool}
+
+    def take_best(need_kk=True):
+        cs = [r for r in pool if old_div[r.id] == '幕内' and (r.wins >= 8 or not need_kk)]
+        if not cs:
+            return None
+        r = min(cs, key=lambda r: (pos[r.id], old_key[r.id]))
+        pool.remove(r)
+        return r
+
+    kom_keep = by_result(kom_keep)
+    while len(sekiwake) < 2:
+        r = kom_keep.pop(0) if kom_keep else take_best() or (sek78.pop(0) if sek78 else take_best(False))
+        sekiwake.append(r)
+    komusubi = kom_keep
+    for r in sek78:
+        if len(komusubi) < 2:
+            komusubi.append(r)
+        else:
+            pool.append(r)
+            pos[r.id] = -1
+    while len(komusubi) < 2:
+        komusubi.append(take_best() or take_best(False))
+
+    # 十両から幕下への陥落
+    for r in list(pool):
+        if r.rank == '十両' and r.wins < 8 and pos[r.id] > n_mae_old + JURYO_SIZE - 1:
+            pool.remove(r)
+            news.append(f'幕下陥落: {r.shikona}({r.label()} {r.record()})')
+            retire(world, r, '幕下陥落')
+
+    top = yokozuna + new_yokozuna + by_result(ozeki) + new_ozeki
+    sekiwake = demoted + by_result(r for r in sekiwake if r not in demoted)
+    komusubi = by_result(komusubi)
+    n_upper = len(top) + len(sekiwake) + len(komusubi)
+    n_mae = MAKUUCHI_SIZE - n_upper
+
+    # 空いた枠は新十両で埋める
+    for i in range(MAKUUCHI_SIZE + JURYO_SIZE - n_upper - len(pool)):
+        age = rng.uniform(19, 25.5)
+        r = gen_rikishi(world, age, clamp(rand_talent(rng) - (age - 19) * 0.7, 50, 99))
+        world.rikishi[r.id] = r
+        pool.append(r)
+        pos[r.id] = 1000 + i
+        news.append(f'新十両: {r.shikona}({r.shusshin}出身、{int(r.age)}歳)')
+
+    pool.sort(key=lambda r: (pos[r.id], old_key.get(r.id, (9, 0, 0))))
+    slots = [('前頭', i // 2 + 1, '東西'[i % 2]) for i in range(n_mae)]
+    slots += [('十両', i // 2 + 1, '東西'[i % 2]) for i in range(len(pool) - n_mae)]
+
+    slot_keys = [(RANK_ORDER[rank], num, int(side == '西')) for rank, num, side in slots]
+
+    def violation(r, i):
+        """勝ち越したのに下がる/負け越したのに上がるのは不自然なので、その枚数を数える"""
+        ok = old_key.get(r.id)
+        if ok is None or ok[0] < 4:
+            return 0
+        if r.wins >= 8:
+            return max(0, i - (bisect.bisect_right(slot_keys, ok) - 1))
+        return max(0, bisect.bisect_left(slot_keys, ok) - i)
+
+    for _ in range(60):
+        changed = False
+        for i in range(len(pool) - 1):
+            a, b = pool[i], pool[i + 1]
+            if violation(a, i) + violation(b, i + 1) > violation(a, i + 1) + violation(b, i):
+                pool[i], pool[i + 1] = b, a
+                changed = True
+        if not changed:
+            break
+
+    def assign(rs, rank):
+        for i, r in enumerate(rs):
+            r.rank, r.num, r.side, r.division = rank, i // 2 + 1, '東西'[i % 2], '幕内'
+    assign(yokozuna + new_yokozuna, '横綱')
+    assign(by_result(ozeki) + new_ozeki, '大関')
+    assign(sekiwake, '関脇')
+    assign(komusubi, '小結')
+    for r, (rank, num, side) in zip(pool, slots):
+        r.rank, r.num, r.side = rank, num, side
+        r.division = '幕内' if rank == '前頭' else '十両'
+        if r.division == '幕内' and old_div.get(r.id) == '十両':
+            first = not any(e['div'] == '幕内' for e in r.career)
+            news.append(f'{"新入幕" if first else "再入幕"}: {r.shikona}({r.label()})')
+    for r in world.active():
+        r.update_best()
+
+
+def develop(r, rng):
+    """場所ごとの成長・衰え"""
+    r.age += 1 / 6
+    for k in ABILS:
+        c = r.cur[k]
+        if r.age < r.peak_age:
+            c += (r.pot[k] - c) * 0.06 + rng.gauss(0, 0.3)
+        elif r.age < r.peak_age + 2:
+            c += rng.gauss(0, 0.3)
+        else:
+            t = r.age - r.peak_age - 2
+            c -= (0.2 + 0.08 * t) * DECLINE[k] + rng.gauss(0, 0.25)
+        r.cur[k] = clamp(c, 1, 100)
+
+
+def start_basho(world):
+    """場所前の状態づくり: 調子を決め、成績をリセットし、全休を判定する"""
+    rng = world.rng
+    world.day, world.days, world.finished = 0, [], False
+    for r in world.active():
+        r.condition = rng.gauss(0, 2.5)
+        r.stars, r.wins, r.losses, r.absences, r.opponents, r.kin_now = '', 0, 0, 0, [], 0
+        r.fusen_pending = False
+        r.kyujo = r.injury >= (9 if r.rank == '横綱' else KYUJO_START)
+        if r.kyujo and r.division == '幕内':
+            world.news.append(f'休場: {r.shikona}({r.label()})は初日から休場')
+
+
+def next_basho(world, decide=None):
+    news = []
+    decide_retirements(world, news)
+    make_banzuke(world, news, decide)
+    world.basho_index += 1
+    for r in world.active():
+        if r.career:
+            develop(r, world.rng)
+        else:  # 新十両
+            r.debut = world.basho_index
+        r.injury = max(0.0, r.injury * world.rng.uniform(0.35, 0.7) - 3)
+    order = ['新横綱', '横綱昇進見送り', '新大関', '大関昇進見送り', '大関復帰', '大関陥落', 'カド番',
+             '新入幕', '再入幕', '引退', '新十両', '幕下陥落']
+    news.sort(key=lambda s: order.index(s.split(':')[0]))
+    world.news = [f'{world.basho_name()} 番付発表'] + news
+    start_basho(world)
+
+
+def finish_current_basho(world, decide=None):
+    """今の場所を千秋楽まで進める (終了済みなら次の場所を千秋楽まで)"""
+    if world.finished:
+        next_basho(world, decide)
+    while not world.finished:
+        advance_day(world)
+
+
+def annual_wins(world):
+    """年ごとの幕内勝ち星。{年: {力士id: [勝, 敗, 休]}} (6場所すべて終わった年のみ)"""
+    done = {world.start_year + h['b'] // 6 for h in world.history if h['b'] % 6 == 5}
+    years = {}
+    for r in world.rikishi.values():
+        for e in r.career:
+            y = world.start_year + e['b'] // 6
+            if e['div'] == '幕内' and y in done:
+                t = years.setdefault(y, {}).setdefault(r.id, [0, 0, 0])
+                t[0] += e['w']
+                t[1] += e['l']
+                t[2] += e['a']
+    return years
+
+
+def annual_leaders(world, totals):
+    """年間最多勝の力士 (同数なら複数) と勝数"""
+    best = max(t[0] for t in totals.values())
+    return [world.rikishi[i] for i, t in totals.items() if t[0] == best], best
