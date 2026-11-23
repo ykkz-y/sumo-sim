@@ -12,6 +12,7 @@ SCALE = 8.5             # 実力差 → 勝率の変換幅 (差10で約76%)
 MAKUSHITA_LEVEL = 50.0  # 十両が奇数のとき相手になる幕下力士の実力
 KYUJO_MID = 13.0        # 場所中にこれ以上の怪我で途中休場
 KYUJO_START = 14.0      # 場所前にこれ以上の怪我が残っていれば全休
+YOKOZUNA_KYUJO = 0.6    # 横綱は勝ち越しに残り日数のこの割合より多く勝つ必要が出たら途中休場
 
 STYLE_W = {
     '押し': {'oshi': .45, 'yotsu': .05, 'waza': .10, 'speed': .20, 'power': .20},
@@ -351,6 +352,12 @@ def advance_day(world):
     for r in pending:
         r.fusen_pending = False
         r.kyujo = True
+    if day < 15:  # 横綱は負け越しそうになったら翌日から休場する
+        for r in mk:
+            if (r.rank == '横綱' and not r.kyujo and not r.fusen_pending
+                    and 8 - r.wins > YOKOZUNA_KYUJO * (15 - day)):
+                r.kyujo = True
+                world.news.append(f'{day}日目: {r.shikona}({r.label()})が{r.record()}で{day + 1}日目から休場')
     world.days.append(bouts)
     world.day = day
     if day == 15:
@@ -525,11 +532,16 @@ def yokozuna_status(r):
 
 
 def ozeki_status(r):
-    """大関昇進の判定。'standard'(三役で直近3場所33勝・直近10勝以上)/'borderline'(諮問候補)/None"""
+    """大関昇進の判定。'standard'(三役で直近3場所33勝・直近10勝以上)/'borderline'(諮問候補)/None
+    起点(3場所前)は前頭1枚目でもよいが、その場合は目安を2勝引き上げる(35勝)。"""
     es = r.career[-3:]
-    if len(es) < 3 or any(e['rank'] not in ('関脇', '小結') or e['w'] < 8 for e in es):
+    if len(es) < 3 or any(e['w'] < 8 for e in es):
+        return None
+    hira = es[0]['rank'] == '前頭' and es[0]['k'][1] == 1
+    if not (hira or es[0]['rank'] in ('関脇', '小結')) or any(e['rank'] not in ('関脇', '小結') for e in es[1:]):
         return None
     total, last = sum(e['w'] for e in es), es[-1]['w']
+    total -= 2 if hira else 0  # 前頭起点は2勝分厳しく見る
     if total >= 33 and last >= 10:
         return 'standard'
     if (total >= 31 and last >= 10) or (total >= 34 and last >= 9):
