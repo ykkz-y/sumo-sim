@@ -34,6 +34,8 @@ def main():
     champ_wins, champ_rank = collections.Counter(), collections.Counter()
     n_y, n_o, playoffs, entrants, retire_age, moves_bad = [], [], 0, 0, [], 0
     top_wins = collections.defaultdict(list)
+    wari, wari_basho, wari_yusho = 0, 0, 0
+    met = collections.defaultdict(lambda: [0, 0])  # 上位同士の対戦: [組まれた, 組まれるべき]
     t0 = time.time()
     for b in range(years * 6):
         check(w)
@@ -41,6 +43,17 @@ def main():
             engine.advance_day(w)
             check(w)
         h = w.history[-1]
+        n_wari = sum(1 for s in w.news if '割崩し' in s)
+        wari += n_wari
+        wari_basho += n_wari > 0
+        champ = w.rikishi[h['yusho']]
+        wari_yusho += champ.rank == '前頭' and champ.num >= engine.WARI_MIN_NUM
+        ups = [r for r in w.active('幕内') if r.rank in ('横綱', '大関') and not r.absences]
+        for i, a in enumerate(ups):
+            for b in ups[i + 1:]:
+                kind = '横綱同士' if a.rank == b.rank == '横綱' else '大関同士' if a.rank == b.rank else '横綱大関'
+                met[kind][0] += b.id in a.opponents
+                met[kind][1] += 1
         champ_wins[h['w']] += 1
         champ_rank[h['label'][1:3]] += 1
         playoffs += bool(h['playoff'])
@@ -69,6 +82,8 @@ def main():
         print(f'  {k} 皆勤時の平均 {sum(v) / len(v):.2f}勝')
     print(f'新十両 {entrants / n:.2f}人/場所  引退年齢 平均{sum(retire_age) / len(retire_age):.1f}歳'
           f'  不自然な番付移動 {moves_bad}件')
+    print(f'割崩し {wari}番 (発生した場所 {wari_basho}/{n})  前頭{engine.WARI_MIN_NUM}枚目以下の優勝 {wari_yusho}回')
+    print('上位同士の対戦実施率(両者皆勤):', {k: f'{m}/{t}' for k, (m, t) in met.items()})
     print('優勝回数上位:', [(r.shikona, r.yusho, r.best_label) for r in
                       sorted(w.rikishi.values(), key=lambda r: -r.yusho)[:8]])
     print('横綱経験者:', sum(1 for r in w.rikishi.values() if r.best_key[0] == 0),

@@ -13,6 +13,13 @@ MAKUSHITA_LEVEL = 50.0  # 十両が奇数のとき相手になる幕下力士の
 KYUJO_MID = 13.0        # 場所中にこれ以上の怪我で途中休場
 KYUJO_START = 14.0      # 場所前にこれ以上の怪我が残っていれば全休
 YOKOZUNA_KYUJO = 0.6    # 横綱は勝ち越しに残り日数のこの割合より多く勝つ必要が出たら途中休場
+# 割崩し: 優勝争いに絡んだ平幕下位を、終盤に横綱・大関(足りなければ関脇)と当てる
+WARI_START_DAY = 11     # この日の取組から
+WARI_MIN_NUM = 8        # 前頭この枚数以下が対象
+WARI_LOSS_GAP = 0       # 幕内の最少敗数との差がこれ以内(0 = 先頭に並んでいる)
+WARI_MAX_LOSSES = 3     # かつ敗数(休みを含む)がこれ以内
+WARI_MAX_UPPER = 2      # 1場所で上位と当たるのはここまで(自然に組まれた分も含む)
+WARI_BONUS = 80         # 取組編成で優先する強さ
 
 STYLE_W = {
     '押し': {'oshi': .45, 'yotsu': .05, 'waza': .10, 'speed': .20, 'power': .20},
@@ -231,19 +238,56 @@ class _Budget(Exception):
     pass
 
 
-def make_pairs(rs, day):
+def wari_targets(world, rs, day):
+    """割崩しの対象。{優勝争いに絡む平幕下位の id: 当てたい上位力士の id の集合}
+
+    現実の割崩しにならい、終盤に優勝争いをしている前頭下位を、まだ当たっていない
+    横綱・大関(残っていなければ関脇)と組む。上位との対戦は自然に組まれた分も含めて
+    WARI_MAX_UPPER 番まで。
+    """
+    if day < WARI_START_DAY:
+        return {}
+
+    def lost(r):
+        return r.losses + r.absences
+    best = min(lost(r) for r in world.active('幕内'))
+    res = {}
+    for c in rs:
+        if (c.rank != '前頭' or c.num < WARI_MIN_NUM or lost(c) > WARI_MAX_LOSSES
+                or lost(c) > best + WARI_LOSS_GAP):
+            continue
+        n_upper = sum(1 for i in c.opponents if RANK_ORDER[world.rikishi[i].rank] <= 2)
+        if n_upper >= WARI_MAX_UPPER:
+            continue
+        unfaced = [u for u in rs if u.id not in c.opponents]
+        ups = [u for u in unfaced if RANK_ORDER[u.rank] <= 1] or [u for u in unfaced if u.rank == '関脇']
+        if ups:
+            res[c.id] = {u.id for u in ups}
+    return res
+
+
+def make_pairs(rs, day, wari=None):
     """番付順に並んだ力士(偶数人)から、その日の取組を決める。
 
     序盤は番付の近い者同士、後半は成績の近い者同士を当てる。
     役力士同士の対戦は番付が上位の組み合わせほど終盤に回す。
+    wari (wari_targets の結果) があれば、その力士と上位の対戦を優先する(割崩し)。
+    ただし横綱同士の対戦は予定日に必ず組み、崩さない。
     """
     idx = {r.id: i for i, r in enumerate(rs)}
     n_san = sum(1 for r in rs if RANK_ORDER[r.rank] <= 3)
+    wari = wari or {}
 
     def cost(a, b):
         ia, ib = idx[a.id], idx[b.id]
+        if b.id in wari.get(a.id, ()) or a.id in wari.get(b.id, ()):
+            # 上位の中では、13日目までは番付の低い相手から、14日目以降は高い相手を優先
+            u = max(ia, ib)
+            return -WARI_BONUS - (u if day < 14 else n_san - u)
         if ia < n_san and ib < n_san:
             target = 15 - (ia + ib - 1)
+            if a.rank == b.rank == '横綱':  # 横綱同士は予定日より前には組まず、予定日以降は崩さない
+                return -1000 if day >= target else 300 + (target - day) * 4
             if day >= target:
                 return -50 - (day - target) * 2
             return 30 + (target - day) * 4
@@ -298,14 +342,25 @@ def make_pairs(rs, day):
         # 番付上位の力士が出る取組ほど先頭に (表示では逆順にして結びの一番にする)
         return sorted(pairs, key=lambda p: min(idx[p[0].id], idx[p[1].id]))
 
+    # 予定日を迎えた横綱同士の対戦は、ほかの取組より先に確定させる
+    # (成績の近い平幕や割崩しの相手に横綱を取られて、千秋楽の結びが横綱同士にならないのを防ぐ)
+    ys = [r for r in rs if r.rank == '横綱']
+    due = sorted(((15 - (idx[a.id] + idx[b.id] - 1), idx[a.id], a, b) for i, a in enumerate(ys) for b in ys[i + 1:]
+                  if b.id not in a.opponents), key=lambda t: t[:2])
+    fixed, used = [], set()
+    for target, _, a, b in due:
+        if day >= target and a.id not in used and b.id not in used:
+            fixed.append((a, b))
+            used |= {a.id, b.id}
+    rest = [r for r in rs if r.id not in used]
     for allow in (False, True):
         try:
-            res = solve(list(rs), allow, [4000])
+            res = solve(rest, allow, [4000])
         except _Budget:
             res = None
         if res is not None:
-            return improve(res)
-    return [(rs[i], rs[i + 1]) for i in range(0, len(rs), 2)]
+            return improve(fixed + res)
+    return fixed + [(rest[i], rest[i + 1]) for i in range(0, len(rest), 2)]
 
 
 # ---------------------------------------------------------------- 場所の進行
@@ -328,7 +383,12 @@ def advance_day(world):
         m_act.append(j_act.pop(0))
     leader = max((r.wins for r in mk), default=0)
     bouts = []
-    for a, b in make_pairs(m_act, day):
+    wari = wari_targets(world, m_act, day)
+    for a, b in make_pairs(m_act, day, wari):
+        if b.id in wari.get(a.id, ()) or a.id in wari.get(b.id, ()):
+            c, u = (a, b) if a.id in wari else (b, a)
+            world.news.append(f'{day}日目: 割崩し 優勝争いの{c.shikona}({c.label()} {c.record()})を'
+                              f'{u.label()}{u.shikona}に当てる')
         bout = play(world, a, b, day, leader, '幕内')
         if bout:
             bouts.append(bout)
