@@ -396,6 +396,16 @@ def run_playoff(world, cands):
     return champ, f'{kind}({names})'
 
 
+def bout_log(world, r):
+    """今場所の日ごとの取組。[相手id, 決まり手] の並びで、休場や幕下力士との対戦の日は None。
+    勝ち負けは同じ日の星(r.stars)で分かる。"""
+    log = []
+    for bouts in world.days:
+        b = next((b for b in bouts if r.id in (b['a'], b['b'])), None)
+        log.append([b['b'] if b['a'] == r.id else b['a'], b['k']] if b else None)
+    return log
+
+
 def finish_basho(world):
     mk = world.active('幕内')
     top = max(r.wins for r in mk)
@@ -448,7 +458,7 @@ def finish_basho(world):
             'b': world.basho_index, 'label': r.label(), 'rank': r.rank, 'div': r.division,
             'k': list(r.key()), 'w': r.wins, 'l': r.losses, 'a': r.absences, 'stars': r.stars,
             'yusho': r is champ, 'jun': r in jun, 'kin': r.kin_now,
-            'sansho': [s for s in SANSHO if r in sansho[s]],
+            'sansho': [s for s in SANSHO if r in sansho[s]], 'bouts': bout_log(world, r),
         })
     world.history.append({
         'b': world.basho_index, 'yusho': champ.id, 'label': champ.label(), 'w': champ.wins,

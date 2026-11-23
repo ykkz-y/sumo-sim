@@ -1,5 +1,6 @@
 """tkinter による画面"""
 import os
+import sys
 import tkinter as tk
 from datetime import datetime
 from tkinter import filedialog, messagebox, ttk
@@ -8,6 +9,12 @@ from . import engine
 from .model import ABIL_JP, ABILS, SANSHO, STYLES, World
 
 FONT = ('Yu Gothic UI', 10)
+# Android(Pydroid 3)で動いているか
+ANDROID = hasattr(sys, 'getandroidapilevel') or 'ANDROID_ROOT' in os.environ
+# Android での画面の倍率(PCの何倍で表示するか)。大きすぎる・小さすぎるときはここを変える
+ANDROID_SCALE = 2.0
+# 場所が終わるたびに自動保存するファイル
+AUTOSAVE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'save', 'autosave.json')
 RANKINGS = {
     '優勝回数': lambda r: r.yusho,
     '幕内勝利数': lambda r: r.makuuchi_total()[1],
@@ -46,9 +53,42 @@ def record_text(w, l, a):
     return f'{w}勝{l}敗' + (f'{a}休' if a else '')
 
 
+# 力士の15日間の取組を表示する表の列
+BOUT_COLS = [
+    ('d', '日', 70, 'w'), ('m', '', 30, 'center'), ('k', '決まり手', 110, 'center'),
+    ('or', '相手の番付', 100, 'w'), ('on', '相手', 100, 'w'), ('orec', '相手の成績', 90, 'center'),
+    ('rec', '自分の成績', 80, 'center'),
+]
+
+
+def bout_rows(world, stars, log, basho=None):
+    """15日間の取組の表の行。log は engine.bout_log の形。
+    basho が None なら今場所(相手の番付・成績は現在のもの)、場所番号なら過去の場所。
+    行の iid は相手の力士id(ダブルクリックで相手の詳細を開くため)。"""
+    rows = []
+    for d, (mark, bout) in enumerate(zip(stars, log), 1):
+        if bout is None:
+            iid, opp, kim = f'x{d}', ('', '休場' if mark == 'や' else '幕下力士', ''), ''
+        else:
+            o = world.rikishi[bout[0]]
+            e = None if basho is None else next((e for e in reversed(o.career) if e['b'] == basho), None)
+            if basho is None:
+                opp = (o.label(), o.shikona, o.record())
+            elif e:
+                opp = (e['label'], o.shikona, record_text(e['w'], e['l'], e['a']))
+            else:
+                opp = ('', o.shikona, '')
+            iid, kim = str(o.id), bout[1]
+        rows.append((iid, (f'{d}日目', mark, kim, *opp, stars_record(stars[:d])),
+                     ('kyujo',) if mark == 'や' else ()))
+    return rows
+
+
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
+        if ANDROID:  # 高dpiの画面だと4倍以上に拡大されるので倍率を固定する
+            self.tk.call('tk', 'scaling', ANDROID_SCALE * 96 / 72)
         self.scale = self.winfo_fpixels('1i') / 96
         self.geometry(f'{int(1240 * self.scale)}x{int(800 * self.scale)}')
         style = ttk.Style(self)
@@ -59,8 +99,10 @@ class App(tk.Tk):
         self.path = None
         self.dirty = False
         self.busy = False
+        self.autosaved = None  # 最後に自動保存した場所の番号
         self._build()
         self.protocol('WM_DELETE_WINDOW', self.on_close)
+        self.resume_autosave()
         self.refresh()
 
     # ------------------------------------------------------------ 画面構築
@@ -74,6 +116,10 @@ class App(tk.Tk):
         sb = ttk.Scrollbar(frame, orient='vertical', command=tree.yview)
         tree.configure(yscrollcommand=sb.set)
         sb.pack(side='right', fill='y')
+        if ANDROID:  # スマホは画面が狭いので横スクロールも付ける
+            xsb = ttk.Scrollbar(frame, orient='horizontal', command=tree.xview)
+            tree.configure(xscrollcommand=xsb.set)
+            xsb.pack(side='bottom', fill='x')
         tree.pack(side='left', fill='both', expand=True)
         tree.tag_configure('lead', background='#fff3c4')
         tree.tag_configure('kyujo', foreground='#999999')
@@ -159,11 +205,7 @@ class App(tk.Tk):
             ('k', '決まり手', 110, 'center'), ('wm', '', 30, 'center'), ('ww', '成績', 70, 'center'),
             ('wn', '', 100, 'w'), ('wr', '西', 100, 'w'),
         ], self.bout_to_rikishi)
-        self.bouts_rik_frame, self.t_rik_bouts = self.tree(f, [
-            ('d', '日', 70, 'w'), ('m', '', 30, 'center'), ('k', '決まり手', 110, 'center'),
-            ('or', '相手の番付', 100, 'w'), ('on', '相手', 100, 'w'), ('orec', '相手の今場所', 90, 'center'),
-            ('rec', '自分の成績', 80, 'center'),
-        ], self.open_selected)
+        self.bouts_rik_frame, self.t_rik_bouts = self.tree(f, BOUT_COLS, self.open_selected)
         self.nb.add(f, text='取組結果')
 
         f, self.t_juryo = self.tree(self.nb, banzuke_cols, self.open_selected)
@@ -263,7 +305,8 @@ class App(tk.Tk):
         if w.finished:
             h = w.history[-1]
             c = w.rikishi[h['yusho']]
-            self.status.set(f'{w.basho_name()} 終了 ― 優勝 {c.shikona}({h["label"]}) {h["w"]}勝{h["l"]}敗')
+            self.status.set(f'{w.basho_name()} 終了 ― 優勝 {c.shikona}({h["label"]}) {h["w"]}勝{h["l"]}敗'
+                            + (' [自動保存済]' if self.autosaved == w.basho_index else ''))
             self.day_button.config(text='番付発表へ')
         else:
             self.status.set(f'{w.basho_name()} ' + (f'{w.day}日目終了' if w.day else '初日前'))
@@ -336,20 +379,7 @@ class App(tk.Tk):
 
     def refresh_rikishi_bouts(self, r):
         """選んだ力士の今場所15日間の取組"""
-        w = self.world
-        rows = []
-        for d in range(1, w.day + 1):
-            mark = r.stars[d - 1]
-            bout = next((b for b in w.days[d - 1] if r.id in (b['a'], b['b'])), None)
-            if bout is None:
-                opp = ('', '休場', '') if mark == 'や' else ('', '幕下力士', '')
-                kim = ''
-            else:
-                o = w.rikishi[bout['b'] if bout['a'] == r.id else bout['a']]
-                opp, kim = (o.label(), o.shikona, o.record()), bout['k']
-            rows.append((str(d), (f'{d}日目', mark, kim, *opp, stars_record(r.stars[:d])),
-                         ('kyujo',) if mark == 'や' else ()))
-        self.fill(self.t_rik_bouts, rows)
+        self.fill(self.t_rik_bouts, bout_rows(self.world, r.stars, engine.bout_log(self.world, r)))
 
     def select_rikishi_bouts(self, _event=None):
         self.rik_id = self.rik_choices.get(self.rik_var.get())
@@ -473,7 +503,33 @@ class App(tk.Tk):
     def changed(self):
         self.dirty = True
         self.day_var.set('')
+        if self.world.finished and self.autosaved != self.world.basho_index:
+            self.autosave()
         self.refresh()
+
+    def autosave(self):
+        """場所終了時の自動保存。途中で落ちても壊れないよう、一時ファイルに書いてから置き換える。"""
+        try:
+            os.makedirs(os.path.dirname(AUTOSAVE), exist_ok=True)
+            self.world.save(AUTOSAVE + '.tmp')
+            os.replace(AUTOSAVE + '.tmp', AUTOSAVE)
+            self.autosaved = self.world.basho_index
+        except OSError as e:
+            messagebox.showerror('自動保存失敗', f'自動保存できませんでした。\n{e}', parent=self)
+
+    def resume_autosave(self):
+        """起動時、自動保存があればそこから再開するか尋ねる"""
+        if not os.path.exists(AUTOSAVE):
+            return
+        try:
+            world = World.load(AUTOSAVE)
+        except Exception:
+            return
+        when = datetime.fromtimestamp(os.path.getmtime(AUTOSAVE))
+        if messagebox.askyesno('自動保存から再開', f'{world.basho_name()} 終了時点の自動保存があります'
+                               f'({when:%m/%d %H:%M}保存)。\n\n続きから遊びますか?\n'
+                               '(「いいえ」で新しい世界を始めます)', parent=self):
+            self.world, self.autosaved = world, world.basho_index
 
     def step_day(self):
         if self.world.finished:
@@ -552,7 +608,7 @@ class App(tk.Tk):
 
     def new_world(self):
         if self.confirm_discard():
-            self.world, self.path, self.dirty = engine.new_world(), None, False
+            self.world, self.path, self.dirty, self.autosaved = engine.new_world(), None, False, None
             self.day_var.set('')
             self.refresh()
 
@@ -568,6 +624,7 @@ class App(tk.Tk):
             messagebox.showerror('読み込み失敗', f'セーブデータを読み込めませんでした。\n{e}', parent=self)
             return
         self.path, self.dirty = path, False
+        self.autosaved = self.world.basho_index if self.world.finished else None
         self.day_var.set('')
         self.refresh()
 
@@ -596,7 +653,7 @@ class DetailWindow(tk.Toplevel):
     def __init__(self, app, r):
         super().__init__(app)
         self.app, self.r = app, r
-        self.geometry(f'{int(900 * app.scale)}x{int(640 * app.scale)}')
+        self.geometry(f'{int(900 * app.scale)}x{int(800 * app.scale)}')
         self.head = tk.StringVar()
         ttk.Label(self, textvariable=self.head, font=(FONT[0], 12), padding=8, justify='left').pack(anchor='w')
         body = ttk.Frame(self)
@@ -606,11 +663,19 @@ class DetailWindow(tk.Toplevel):
         f, self.t_abil = app.tree(left, [('k', '能力', 80, 'w'), ('cur', '現在', 50, 'e'), ('pot', '素質', 50, 'e')])
         f.pack(fill='both', expand=True)
         ttk.Button(left, text='編集…', command=self.edit).pack(fill='x', pady=(6, 0))
-        f, self.t_career = app.tree(body, [
+        right = ttk.Frame(body)
+        right.pack(side='left', fill='both', expand=True, padx=(8, 0))
+        f, self.t_career = app.tree(right, [
             ('b', '場所', 150, 'w'), ('rank', '番付', 100, 'w'), ('rec', '成績', 90, 'center'),
             ('stars', '星取表', 200, 'w'), ('note', '備考', 150, 'w'),
         ])
-        f.pack(side='left', fill='both', expand=True, padx=(8, 0))
+        f.pack(fill='both', expand=True)
+        self.t_career.bind('<<TreeviewSelect>>', lambda e: self.show_bouts())
+        self.bouts_head = tk.StringVar()
+        ttk.Label(right, textvariable=self.bouts_head, padding=(0, 6, 0, 2)).pack(anchor='w')
+        f, self.t_bouts = app.tree(right, BOUT_COLS, app.open_selected)
+        self.t_bouts.configure(height=15)
+        f.pack(fill='x')
         self.show()
 
     def show(self):
@@ -627,7 +692,33 @@ class DetailWindow(tk.Toplevel):
         App.fill(self.t_abil, [(k, (ABIL_JP[k], round(r.cur[k]), round(r.pot[k])), ()) for k in ABILS])
         rows = [(str(i), (w.basho_name(e['b']), e['label'], record_text(e['w'], e['l'], e['a']), e['stars'],
                           entry_note(e)), ('lead',) if e['yusho'] else ()) for i, e in enumerate(r.career)]
+        if r.active and w.day and not w.finished:  # 場所中なら今場所も載せる
+            rows.append(('now', (w.basho_name() + '(場所中)', r.label(), r.record(), r.stars, ''), ()))
         App.fill(self.t_career, rows[::-1])
+        if rows:  # 最新の場所の取組を表示しておく
+            self.t_career.selection_set(rows[-1][0])
+        self.show_bouts()
+
+    def show_bouts(self):
+        """経歴で選んだ場所の15日間の取組を下の表に出す"""
+        r, w = self.r, self.app.world
+        sel = self.t_career.selection()
+        if not sel:
+            self.bouts_head.set('場所を選ぶと、その場所の15日間の取組を表示します')
+            App.fill(self.t_bouts, [])
+            return
+        if sel[0] == 'now':
+            name, rows = w.basho_name(), bout_rows(w, r.stars, engine.bout_log(w, r))
+        else:
+            e = r.career[int(sel[0])]
+            name = w.basho_name(e['b'])
+            rows = bout_rows(w, e['stars'], e['bouts'], e['b']) if 'bouts' in e else None
+        if rows is None:
+            self.bouts_head.set(f'{name} の取組: 記録がありません(取組の記録を始める前の場所です)')
+            App.fill(self.t_bouts, [])
+        else:
+            self.bouts_head.set(f'{name} の取組(行をダブルクリックで相手の詳細)')
+            App.fill(self.t_bouts, rows)
 
     def edit(self):
         if EditDialog(self, self.r, f'{self.r.shikona} を編集').ok:
