@@ -44,8 +44,16 @@ def injury_text(r):
     return '軽傷' if r.injury < 5 else '負傷' if r.injury < engine.KYUJO_MID else '重傷'
 
 
-def entry_note(e):
-    notes = (['優勝'] if e['yusho'] else ['準優勝'] if e['jun'] and e['div'] == '幕内' else []) + e['sansho']
+def jun_text(world, e):
+    """優勝決定戦で敗れた(優勝者と同じ勝ち星)なら優勝同点、それ以外は優勝次点"""
+    if not e['jun'] or e['div'] != '幕内':
+        return ''
+    h = next((h for h in reversed(world.history) if h['b'] == e['b']), None)
+    return '優勝同点' if h and h['w'] == e['w'] else '優勝次点'
+
+
+def entry_note(world, e):
+    notes = (['優勝'] if e['yusho'] else [jun_text(world, e)] if jun_text(world, e) else []) + e['sansho']
     if e['kin']:
         notes.append(f'金星{e["kin"]}')
     return ' '.join(notes)
@@ -456,7 +464,7 @@ class App(tk.Tk):
                             es.append((e['k'], r, e))
                 for _, r, e in sorted(es, key=lambda x: x[0]):
                     rows.append((str(r.id), (e['label'], r.shikona, record_text(e['w'], e['l'], e['a']),
-                                             e['stars'], entry_note(e)), ('lead',) if e['yusho'] else ()))
+                                             e['stars'], entry_note(self.world, e)), ('lead',) if e['yusho'] else ()))
             self.fill(self.t_past, rows)
 
     def refresh_yokozuna(self):
@@ -561,7 +569,7 @@ class App(tk.Tk):
         n = 2 if kind == '横綱' else 3
         es = r.career[-n:]
         lines = [f'  {self.world.basho_name(e["b"])}  {e["label"]}  {record_text(e["w"], e["l"], e["a"])}'
-                 + (' 優勝' if e['yusho'] else ' 準優勝' if e['jun'] else '') for e in es]
+                 + (' 優勝' if e['yusho'] else f' {jun_text(self.world, e)}' if e['jun'] else '') for e in es]
         guide = '2場所連続優勝またはそれに準ずる成績' if kind == '横綱' else '三役で直近3場所33勝(直近10勝以上)'
         msg = (f'{r.shikona}の{kind}昇進について諮問します。\n\n' + '\n'.join(lines)
                + f'\n\n直近{n}場所 計{sum(e["w"] for e in es)}勝\n目安: {guide}\n'
@@ -708,7 +716,7 @@ class DetailWindow(tk.Toplevel):
             f'金星 {r.kinboshi}  最多連勝 {r.best_streak}')
         App.fill(self.t_abil, [(k, (ABIL_JP[k], round(r.cur[k]), round(r.pot[k])), ()) for k in ABILS])
         rows = [(str(i), (w.basho_name(e['b']), e['label'], record_text(e['w'], e['l'], e['a']), e['stars'],
-                          entry_note(e)), ('lead',) if e['yusho'] else ()) for i, e in enumerate(r.career)]
+                          entry_note(w, e)), ('lead',) if e['yusho'] else ()) for i, e in enumerate(r.career)]
         if r.active and w.day and not w.finished:  # 場所中なら今場所も載せる
             rows.append(('now', (w.basho_name() + '(場所中)', r.label(), r.record(), r.stars, ''), ()))
         App.fill(self.t_career, rows[::-1])
