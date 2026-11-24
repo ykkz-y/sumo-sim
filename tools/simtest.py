@@ -35,8 +35,10 @@ def main():
     n_y, n_o, playoffs, entrants, retire_age, moves_bad = [], [], 0, 0, [], 0
     top_wins = collections.defaultdict(list)
     wari, wari_basho, wari_yusho = 0, 0, 0
+    n_broken = 0  # 割崩しで崩した上位の取組
     met = collections.defaultdict(lambda: [0, 0])  # 上位同士の対戦: [組まれた, 組まれるべき]
     jun_met = collections.defaultdict(lambda: [0, 0])  # 優勝者と同点・次点の対戦: [対戦あり, 全体]
+    musubi_ok = [0, 0]  # 千秋楽の結びが横綱同士: [そうなった, 横綱が2人以上取った場所]
     t0 = time.time()
     for b in range(years * 6):
         check(w)
@@ -44,7 +46,8 @@ def main():
             engine.advance_day(w)
             check(w)
         h = w.history[-1]
-        n_wari = sum(1 for s in w.news if '割崩し' in s)
+        n_wari = sum(1 for s in w.news if '割崩し 優勝争い' in s)
+        n_broken += sum(1 for s in w.news if '割崩しのため' in s)
         wari += n_wari
         wari_basho += n_wari > 0
         champ = w.rikishi[h['yusho']]
@@ -60,6 +63,12 @@ def main():
                 if b.rank in ('関脇', '小結') and not b.absences:
                     met['横綱大関と三役'][0] += b.id in a.opponents
                     met['横綱大関と三役'][1] += 1
+        # 千秋楽に2人以上の横綱が取ったなら、結び(幕内の最初の取組)は横綱同士のはず
+        ys = {r.id for r in w.active('幕内') if r.rank == '横綱' and r.stars[14] in '○●'}
+        if len(ys) >= 2:
+            musubi = next(x for x in w.days[14] if x['div'] == '幕内')
+            musubi_ok[0] += {musubi['a'], musubi['b']} <= ys
+            musubi_ok[1] += 1
         for jid in h['jun']:
             j = w.rikishi[jid]
             kind = '同点' if h['playoff'] else f'次点{min(h["w"] - j.wins, 3)}差' + ('以上' if h['w'] - j.wins >= 3 else '')
@@ -93,8 +102,9 @@ def main():
         print(f'  {k} 皆勤時の平均 {sum(v) / len(v):.2f}勝')
     print(f'新十両 {entrants / n:.2f}人/場所  引退年齢 平均{sum(retire_age) / len(retire_age):.1f}歳'
           f'  不自然な番付移動 {moves_bad}件')
-    print(f'割崩し {wari}番 (発生した場所 {wari_basho}/{n})  前頭{engine.WARI_MIN_NUM}枚目以下の優勝 {wari_yusho}回')
+    print(f'割崩し {wari}番 (発生した場所 {wari_basho}/{n}、崩した上位の取組 {n_broken}番)  前頭{engine.WARI_MIN_NUM}枚目以下の優勝 {wari_yusho}回')
     print('上位同士の対戦実施率(両者皆勤):', {k: f'{m}/{t}' for k, (m, t) in met.items()})
+    print(f'千秋楽の結びが横綱同士: {musubi_ok[0]}/{musubi_ok[1]}')
     print('優勝者と同点・次点の対戦率:', {k: f'{m}/{t} ({m / t:.0%})' for k, (m, t) in sorted(jun_met.items())})
     print('優勝回数上位:', [(r.shikona, r.yusho, r.best_label) for r in
                       sorted(w.rikishi.values(), key=lambda r: -r.yusho)[:8]])

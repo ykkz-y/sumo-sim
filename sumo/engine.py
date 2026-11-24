@@ -18,7 +18,7 @@ WARI_START_DAY = 11     # この日の取組から
 WARI_MIN_NUM = 8        # 前頭この枚数以下が対象
 WARI_LOSS_GAP = 1       # 幕内の最少敗数との差がこれ以内(0 = 先頭に並んでいる)
 WARI_MAX_LOSSES = 3     # かつ敗数(休みを含む)がこれ以内
-WARI_MAX_UPPER = 2      # 1場所で上位と当たるのはここまで(自然に組まれた分も含む)
+WARI_MAX_UPPER = 3      # 1場所で上位(関脇以上)と当たるのはここまで(自然に組まれた分も含む)
 WARI_BONUS = 80         # 取組編成で優先する強さ
 # 終盤は優勝争いをしている力士どうし(まだ当たっていない組)を優先して当てる
 CONTEND_START_DAY = 11  # この日の取組から
@@ -293,23 +293,34 @@ def wari_targets(world, rs, day):
 
 
 def contenders(world, rs, day):
-    """終盤の優勝争いの力士。{id: 先頭との敗数差}"""
+    """終盤の優勝争いの力士。{id: (先頭との敗数差, 上位と当てられるか)}
+
+    平幕は、割崩しと同じく上位(関脇以上)との対戦が WARI_MAX_UPPER 番に達していたら、
+    それ以上は上位と当てない。
+    """
     if day < CONTEND_START_DAY:
         return {}
 
     def lost(r):
         return r.losses + r.absences
     best = min(lost(r) for r in world.active('幕内'))
-    return {r.id: lost(r) - best for r in rs if lost(r) - best <= CONTEND_GAP}
+    res = {}
+    for r in rs:
+        if lost(r) - best <= CONTEND_GAP:
+            n_upper = sum(1 for i in r.opponents if RANK_ORDER[world.rikishi[i].rank] <= 2)
+            res[r.id] = (lost(r) - best, r.rank != '前頭' or n_upper < WARI_MAX_UPPER)
+    return res
 
 
-def make_pairs(rs, day, wari=None, contend=None):
+def make_pairs(rs, day, wari=None, contend=None, broken=None):
     """番付順に並んだ力士(偶数人)から、その日の取組を決める。
 
     序盤は番付の近い者同士、後半は成績の近い者同士を当てる。
     役力士同士の対戦は番付が上位の組み合わせほど終盤に回す。
     wari (wari_targets の結果) があれば、その力士と上位の対戦を優先する(割崩し)。
     contend (contenders の結果) があれば、優勝争いの力士どうしの対戦を優先する。
+    先頭に並んだ平幕の割崩しのためなら、横綱・大関どうしや三役との取組も崩す
+    (千秋楽の結びの横綱同士は除く)。崩した取組は broken (リスト) に入れる。
     ただし横綱・大関どうしの対戦は先に確定させ、崩さない。
     """
     idx = {r.id: i for i, r in enumerate(rs)}
@@ -319,9 +330,11 @@ def make_pairs(rs, day, wari=None, contend=None):
 
     def cost(a, b):
         ia, ib = idx[a.id], idx[b.id]
-        if a.id in contend and b.id in contend:
-            # 先頭に近い力士どうしほど優先
-            return -CONTEND_BONUS + (contend[a.id] + contend[b.id]) * 10
+        if a.id in contend and b.id in contend and max(RANK_ORDER[a.rank], RANK_ORDER[b.rank]) > 1:
+            # 横綱・大関どうしは予定日に必ず当たるので、ここでは前倒ししない
+            (ga, ok_a), (gb, ok_b) = contend[a.id], contend[b.id]
+            if (ok_a or RANK_ORDER[b.rank] > 2) and (ok_b or RANK_ORDER[a.rank] > 2):
+                return -CONTEND_BONUS + (ga + gb) * 10  # 先頭に近い力士どうしほど優先
         if b.id in wari.get(a.id, ()) or a.id in wari.get(b.id, ()):
             # 上位の中では、13日目までは番付の低い相手から、14日目以降は高い相手を優先
             u = max(ia, ib)
@@ -387,29 +400,58 @@ def make_pairs(rs, day, wari=None, contend=None):
         """番付上位の力士が出る取組ほど先頭に (表示では逆順にして結びの一番にする)"""
         return sorted(pairs, key=lambda p: min(idx[p[0].id], idx[p[1].id]))
 
-    # 横綱・大関どうしの対戦は、予定日を迎えたもの(または今日組まないと千秋楽までに
-    # 当たりきれないもの)を、ほかの取組より先に確定させる。横綱・大関と関脇・小結の対戦も、
-    # 今日組まないと当たりきれないものは確定させる。現実と同じく、休場しない限り必ず当たる。
+    # 横綱・大関どうしの対戦は、予定日を迎えたものを、ほかの取組より先に確定させる
+    # (千秋楽の結びの横綱同士などは予定日を動かさない)。横綱・大関と関脇・小結の対戦は、
+    # 早めに組まないと当たりきれなくなるものを確定させる。現実と同じく、休場しない限り必ず当たる。
     # (成績の近い平幕や割崩しの相手に取られて、上位どうしの対戦が抜けたり千秋楽の結びが
     # 横綱同士にならなかったりするのを防ぐ)
     ups = [r for r in rs if RANK_ORDER[r.rank] <= 1]
     sans = [r for r in rs if RANK_ORDER[r.rank] in (2, 3)]
+
+    def target_of(a, b):
+        return 15 - (idx[a.id] + idx[b.id] - 1)
     left = 16 - day  # 今日を含む残り日数
-    need = {a.id: sum(1 for b in ups + sans if b is not a and b.id not in a.opponents) for a in ups}
+    # 三役との対戦に使える日数 = 残り日数 - 予定日が先にある横綱・大関どうしの対戦
+    free = {a.id: left - sum(1 for b in ups if b is not a and b.id not in a.opponents and target_of(a, b) > day)
+            for a in ups}
+    free.update({a.id: left for a in sans})
+    need = {a.id: sum(1 for b in sans if b.id not in a.opponents) for a in ups}
     need.update({a.id: sum(1 for b in ups if b.id not in a.opponents) for a in sans})
     due = []
     for i, a in enumerate(ups):
         for b in ups[i + 1:] + sans:
             if b.id in a.opponents:
                 continue
-            target = 15 - (idx[a.id] + idx[b.id] - 1)
-            slack = left - max(need[a.id], need[b.id])
-            if (day >= target or slack <= 0) if b in ups else slack <= 1:
+            target = target_of(a, b)
+            slack = min(free[a.id] - need[a.id], free[b.id] - need[b.id])
+            if day >= target if b in ups else slack <= 1:
                 # 横綱同士 → 横綱・大関どうし → 三役との対戦。その中では余裕のないもの → 予定日の早いもの
                 due.append((a.rank != '横綱' or b.rank != '横綱', b not in ups, slack, target, idx[a.id], idx[b.id],
                             a, b))
     due.sort(key=lambda t: t[:5])
     fixed, used = [], set()
+
+    # 割崩し: 先頭に並んだ平幕に当てたい上位が、全員ほかの上位との取組で埋まっているなら、
+    # 優先度の低い取組を崩して当てる。千秋楽の結びの横綱同士(番付最上位の2人)は崩さない
+    by_id = {r.id: r for r in rs}
+    for cid, targets in (wari or {}).items():
+        if contend.get(cid, (1,))[0] != 0 or cid in used:
+            continue
+        busy = {x.id for *_, a, b in due for x in (a, b)}
+        if any(u not in busy and u not in used for u in targets):
+            continue  # 空いている上位がいれば、ふつうの取組編成で当てる
+        for k in range(len(due) - 1, -1, -1):
+            a, b = due[k][-2:]
+            if a.rank == b.rank == '横綱' and target_of(a, b) == 15:
+                continue
+            u = next((x for x in (a, b) if x.id in targets and x.id not in used), None)
+            if u is not None:
+                del due[k]
+                fixed.append((by_id[cid], u))
+                used |= {cid, u.id}
+                if broken is not None:
+                    broken.append((a, b))
+                break
     for *_, a, b in due:
         if a.id not in used and b.id not in used:
             fixed.append((a, b))
@@ -446,7 +488,8 @@ def advance_day(world):
     leader = max((r.wins for r in mk), default=0)
     bouts = []
     wari = wari_targets(world, m_act, day)
-    for a, b in make_pairs(m_act, day, wari, contenders(world, m_act, day)):
+    broken = []
+    for a, b in make_pairs(m_act, day, wari, contenders(world, m_act, day), broken):
         if b.id in wari.get(a.id, ()) or a.id in wari.get(b.id, ()):
             c, u = (a, b) if a.id in wari else (b, a)
             world.news.append(f'{day}日目: 割崩し 優勝争いの{c.shikona}({c.label()} {c.record()})を'
@@ -454,6 +497,8 @@ def advance_day(world):
         bout = play(world, a, b, day, leader, '幕内')
         if bout:
             bouts.append(bout)
+    for a, b in broken:
+        world.news.append(f'{day}日目: 割崩しのため予定の{a.label()}{a.shikona}-{b.label()}{b.shikona}を崩す')
     odd = j_act.pop() if len(j_act) % 2 == 1 else None
     for a, b in make_pairs(j_act, day):
         bout = play(world, a, b, day, leader, '十両')
