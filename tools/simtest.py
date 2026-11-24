@@ -36,6 +36,7 @@ def main():
     top_wins = collections.defaultdict(list)
     wari, wari_basho, wari_yusho = 0, 0, 0
     met = collections.defaultdict(lambda: [0, 0])  # 上位同士の対戦: [組まれた, 組まれるべき]
+    jun_met = collections.defaultdict(lambda: [0, 0])  # 優勝者と同点・次点の対戦: [対戦あり, 全体]
     t0 = time.time()
     for b in range(years * 6):
         check(w)
@@ -54,6 +55,16 @@ def main():
                 kind = '横綱同士' if a.rank == b.rank == '横綱' else '大関同士' if a.rank == b.rank else '横綱大関'
                 met[kind][0] += b.id in a.opponents
                 met[kind][1] += 1
+        for a in ups:
+            for b in w.active('幕内'):
+                if b.rank in ('関脇', '小結') and not b.absences:
+                    met['横綱大関と三役'][0] += b.id in a.opponents
+                    met['横綱大関と三役'][1] += 1
+        for jid in h['jun']:
+            j = w.rikishi[jid]
+            kind = '同点' if h['playoff'] else f'次点{min(h["w"] - j.wins, 3)}差' + ('以上' if h['w'] - j.wins >= 3 else '')
+            jun_met[kind][0] += jid in champ.opponents
+            jun_met[kind][1] += 1
         champ_wins[h['w']] += 1
         champ_rank[h['label'][1:3]] += 1
         playoffs += bool(h['playoff'])
@@ -84,6 +95,7 @@ def main():
           f'  不自然な番付移動 {moves_bad}件')
     print(f'割崩し {wari}番 (発生した場所 {wari_basho}/{n})  前頭{engine.WARI_MIN_NUM}枚目以下の優勝 {wari_yusho}回')
     print('上位同士の対戦実施率(両者皆勤):', {k: f'{m}/{t}' for k, (m, t) in met.items()})
+    print('優勝者と同点・次点の対戦率:', {k: f'{m}/{t} ({m / t:.0%})' for k, (m, t) in sorted(jun_met.items())})
     print('優勝回数上位:', [(r.shikona, r.yusho, r.best_label) for r in
                       sorted(w.rikishi.values(), key=lambda r: -r.yusho)[:8]])
     print('横綱経験者:', sum(1 for r in w.rikishi.values() if r.best_key[0] == 0),
