@@ -33,11 +33,27 @@ STYLE_BIAS = {
 }
 # 押しは技に強く、技は四つに強く、四つは押しに強い
 STYLE_ADV = {('押し', '技'), ('技', '四つ'), ('四つ', '押し')}
+# 能力値の目盛り。内部の基準の値 x を ABIL_K * x - ABIL_B に広げて表示・保存する
+# (幕内がおおよそ60〜95に散らばる)。勝敗の計算では基準の値に戻すので、勝率のバランスは変わらない
+ABIL_K = 1.25
+ABIL_B = 26.25
+TALENT_KNEE = 92      # 素質がこれを超えた分は
+TALENT_SOFT = 0.5     # この割合に縮める
 DECLINE = {'speed': 1.3, 'power': 1.0, 'oshi': 1.0, 'yotsu': 0.9, 'waza': 0.6, 'mental': 0.2}
 
 
 def clamp(v, lo, hi):
     return max(lo, min(hi, v))
+
+
+def to_abil(x):
+    """基準の値 → 能力値の目盛り"""
+    return ABIL_K * x - ABIL_B
+
+
+def from_abil(v):
+    """能力値の目盛り → 基準の値"""
+    return (v + ABIL_B) / ABIL_K
 
 
 def overall(r):
@@ -56,16 +72,21 @@ def gen_name(world):
 
 
 def rand_talent(rng):
-    """素質。大半は平凡で、まれに突出した力士が現れる (指数分布)"""
-    return clamp(58 + rng.expovariate(1 / 7), 50, 99)
+    """素質。大半は平凡で、まれに突出した力士が現れる (指数分布)。
+    飛び抜けた素質が出すぎると上位を独占して大関が減るので、TALENT_KNEE を超えた分は縮める"""
+    t = 58 + rng.expovariate(1 / 7)
+    if t > TALENT_KNEE:
+        t = TALENT_KNEE + (t - TALENT_KNEE) * TALENT_SOFT
+    return clamp(t, 50, 99)
 
 
 def gen_rikishi(world, age, talent=None):
     rng = world.rng
     talent = rand_talent(rng) if talent is None else talent
     style = rng.choices(['押し', '四つ', '技'], [45, 40, 15])[0]
-    pot = {k: clamp(talent + STYLE_BIAS[style].get(k, 0) + rng.gauss(0, 4), 20, 99) for k in ABILS}
-    pot['mental'] = clamp(rng.gauss(talent * 0.5 + 25, 10), 20, 99)
+    pot = {k: talent + STYLE_BIAS[style].get(k, 0) + rng.gauss(0, 4) for k in ABILS}
+    pot['mental'] = rng.gauss(talent * 0.5 + 25, 10)
+    pot = {k: clamp(to_abil(v), 1, 100) for k, v in pot.items()}
     weight = {'押し': rng.gauss(168, 14), '四つ': rng.gauss(162, 12), '技': rng.gauss(132, 11)}[style]
     r = Rikishi(
         id=world.next_id, shikona=gen_name(world),
@@ -77,10 +98,10 @@ def gen_rikishi(world, age, talent=None):
     # 年齢に応じた現在の能力
     for k in ABILS:
         if age < r.peak_age:
-            r.cur[k] = pot[k] - 18 * 0.94 ** ((age - 18) * 6)
+            r.cur[k] = pot[k] - 18 * ABIL_K * 0.94 ** ((age - 18) * 6)
         elif age > r.peak_age + 2:
             t = age - r.peak_age - 2
-            r.cur[k] = pot[k] - (1.2 * t + 0.24 * t * t) * DECLINE[k]
+            r.cur[k] = pot[k] - (1.2 * t + 0.24 * t * t) * DECLINE[k] * ABIL_K
         r.cur[k] = clamp(r.cur[k], 1, 100)
     return r
 
@@ -145,14 +166,15 @@ def h2h_term(world, a, b):
 
 
 def strength(r, opp, day, leader):
-    s = overall(r) + r.condition - r.injury + (r.weight - 150) * 0.03 + (r.cur['mental'] - 50) * 0.02
+    mental = from_abil(r.cur['mental'])
+    s = from_abil(overall(r)) + r.condition - r.injury + (r.weight - 150) * 0.03 + (mental - 50) * 0.02
     if opp is not None and (r.style, opp.style) in STYLE_ADV:
         s += 2.0
     under_pressure = ((day >= 12 and r.division == '幕内' and r.wins >= leader - 1)
                       or (day == 15 and r.wins == 7)
                       or (r.kadoban and r.wins == 7))
     if under_pressure:
-        s += (r.cur['mental'] - 50) * 0.08
+        s += (mental - 50) * 0.08
     return s
 
 
@@ -163,7 +185,7 @@ def bout_prob(world, a, b, day, leader):
 
 
 def pick_kimarite(w, rng):
-    g = {'押し': w.cur['oshi'], '四つ': w.cur['yotsu'], '技': w.cur['waza'] * 0.6}
+    g = {'押し': from_abil(w.cur['oshi']), '四つ': from_abil(w.cur['yotsu']), '技': from_abil(w.cur['waza']) * 0.6}
     g[w.style] *= 2.2
     group = rng.choices(list(g), list(g.values()))[0]
     ks = data.KIMARITE[group]
@@ -184,7 +206,7 @@ def roll_injury(world, r, day):
     r.injury += sev
     if sev >= 22:  # 大怪我は後遺症が残る
         for k in ('speed', 'power'):
-            loss = rng.uniform(1, 4)
+            loss = rng.uniform(1, 4) * ABIL_K
             r.pot[k] = clamp(r.pot[k] - loss, 1, 100)
             r.cur[k] = clamp(r.cur[k] - loss, 1, 100)
     if r.injury >= KYUJO_MID and day < 15:
@@ -785,12 +807,12 @@ def develop(r, rng):
     for k in ABILS:
         c = r.cur[k]
         if r.age < r.peak_age:
-            c += (r.pot[k] - c) * 0.06 + rng.gauss(0, 0.3)
+            c += (r.pot[k] - c) * 0.06 + rng.gauss(0, 0.3) * ABIL_K
         elif r.age < r.peak_age + 2:
-            c += rng.gauss(0, 0.3)
+            c += rng.gauss(0, 0.3) * ABIL_K
         else:
             t = r.age - r.peak_age - 2
-            c -= (0.2 + 0.08 * t) * DECLINE[k] + rng.gauss(0, 0.25)
+            c -= ((0.2 + 0.08 * t) * DECLINE[k] + rng.gauss(0, 0.25)) * ABIL_K
         r.cur[k] = clamp(c, 1, 100)
 
 

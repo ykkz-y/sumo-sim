@@ -10,7 +10,7 @@ ABIL_JP = {'oshi': '突き押し', 'yotsu': '四つ', 'waza': '技', 'speed': '�
 STYLES = ['押し', '四つ', '技']
 RANK_ORDER = {'横綱': 0, '大関': 1, '関脇': 2, '小結': 3, '前頭': 4, '十両': 5}
 SANSHO = ['殊勲賞', '敢闘賞', '技能賞']
-SAVE_VERSION = 1
+SAVE_VERSION = 2
 
 
 def rank_label(rank, num, side):
@@ -135,7 +135,11 @@ class World:
 
     @classmethod
     def from_dict(cls, d):
-        if d.get('version') != SAVE_VERSION:
+        if d.get('version') == 1:  # 能力値の目盛りを広げる前のデータは変換する
+            for r in d['rikishi']:
+                for k in ('cur', 'pot'):
+                    r[k] = {a: max(1.0, min(100.0, 1.25 * v - 26.25)) for a, v in r[k].items()}
+        elif d.get('version') != SAVE_VERSION:
             raise ValueError('対応していないセーブデータです')
         w = cls()
         for k in ('seed', 'start_year', 'basho_index', 'day', 'finished', 'next_id', 'days',
