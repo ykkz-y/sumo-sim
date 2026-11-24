@@ -2,6 +2,7 @@
 import os
 import sys
 import tkinter as tk
+import tkinter.font as tkfont
 from datetime import datetime
 from tkinter import filedialog, messagebox, ttk
 
@@ -9,6 +10,11 @@ from . import engine
 from .model import ABIL_JP, ABILS, SANSHO, STYLES, World
 
 FONT = ('Yu Gothic UI', 10)
+# 日本語のフォントの候補(上から順に、見つかったものを使う)。
+# 中国語用の字形で表示されるのを避けるため、日本語用であることが明らかな名前を並べる
+FONT_CANDIDATES = ['Yu Gothic UI', 'Meiryo UI', 'Meiryo', 'Noto Sans CJK JP', 'Noto Sans JP',
+                   'Source Han Sans JP', 'Source Han Sans', 'Droid Sans Japanese', 'IPAexGothic', 'IPAGothic',
+                   'TakaoGothic', 'VL Gothic', 'Hiragino Sans', 'MS Gothic']
 # Android(Pydroid 3)で動いているか
 ANDROID = hasattr(sys, 'getandroidapilevel') or 'ANDROID_ROOT' in os.environ
 # Android での画面の倍率(PCの何倍で表示するか)。大きすぎる・小さすぎるときはここを変える
@@ -84,12 +90,23 @@ def bout_rows(world, stars, log, basho=None):
     return rows
 
 
+def choose_font(root):
+    """使える日本語フォントを探して FONT に設定する"""
+    global FONT
+    families = set(tkfont.families(root))
+    for name in FONT_CANDIDATES:
+        if name in families:
+            FONT = (name, FONT[1])
+            return
+
+
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
         if ANDROID:  # 高dpiの画面だと4倍以上に拡大されるので倍率を固定する
             self.tk.call('tk', 'scaling', ANDROID_SCALE * 96 / 72)
         self.scale = self.winfo_fpixels('1i') / 96
+        choose_font(self)
         self.geometry(f'{int(1240 * self.scale)}x{int(800 * self.scale)}')
         style = ttk.Style(self)
         style.configure('Treeview', font=FONT, rowheight=int(24 * self.scale))
