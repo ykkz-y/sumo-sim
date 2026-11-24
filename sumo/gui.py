@@ -67,6 +67,17 @@ def record_text(w, l, a):
     return f'{w}勝{l}敗' + (f'{a}休' if a else '')
 
 
+def pre_promotion(world, es, n, with_rank=False):
+    """昇進前 n 場所の成績を「14-1 優勝」の形で1場所ずつ(古い順)。足りない分は空欄"""
+    out = []
+    for e in es[-n:] if n else []:
+        t = f'{e["w"]}-{e["l"]}' + (f'-{e["a"]}' if e['a'] else '')
+        note = '優勝' if e['yusho'] else jun_text(world, e)
+        rank = e['label'][1:] + ' ' if with_rank else ''
+        out.append(rank + t + (' ' + note if note else ''))
+    return [''] * (n - len(out)) + out
+
+
 # 力士の15日間の取組を表示する表の列
 BOUT_COLS = [
     ('d', '日', 70, 'w'), ('m', '', 30, 'center'), ('k', '決まり手', 110, 'center'),
@@ -253,11 +264,19 @@ class App(tk.Tk):
         rec.add(f, text='歴代優勝')
         f, self.t_yokozuna = self.tree(rec, [
             ('n', '代', 44, 'e'), ('name', '四股名', 100, 'w'), ('from', '出身', 90, 'w'),
-            ('promo', '昇進場所', 200, 'w'), ('age', '昇進年齢', 64, 'e'), ('nb', '在位', 50, 'e'),
-            ('rec', '横綱での成績', 130, 'center'), ('pct', '勝率', 60, 'e'), ('yy', '横綱で優勝', 74, 'e'),
+            ('promo', '昇進場所', 200, 'w'), ('p2', '2場所前', 110, 'w'), ('p1', '直前場所', 110, 'w'), ('age', '昇進年齢', 64, 'e'),
+            ('nb', '在位', 50, 'e'), ('rec', '横綱での成績', 130, 'center'), ('pct', '勝率', 60, 'e'), ('yy', '横綱で優勝', 74, 'e'),
             ('yusho', '通算優勝', 64, 'e'), ('end', '引退', 150, 'w'),
         ], self.open_selected)
         rec.add(f, text='歴代横綱')
+        f, self.t_ozeki = self.tree(rec, [
+            ('n', '代', 44, 'e'), ('name', '四股名', 100, 'w'), ('from', '出身', 90, 'w'),
+            ('promo', '昇進場所', 200, 'w'), ('p3', '3場所前', 150, 'w'), ('p2', '2場所前', 150, 'w'),
+            ('p1', '直前場所', 150, 'w'), ('sum', '3場所計', 60, 'e'),
+            ('age', '昇進年齢', 64, 'e'), ('nb', '大関在位', 64, 'e'), ('best', '最高位', 80, 'w'),
+            ('end', '引退', 150, 'w'),
+        ], self.open_ozeki)
+        rec.add(f, text='歴代大関')
         f, self.t_annual = self.tree(rec, [
             ('y', '年', 70, 'w'), ('name', '年間最多勝', 160, 'w'), ('rec', '成績', 110, 'center'),
             ('second', '次点', 260, 'w'),
@@ -429,9 +448,12 @@ class App(tk.Tk):
             self.refresh_yokozuna()
             return
         if sub == 2:
+            self.refresh_ozeki()
+            return
+        if sub == 3:
             self.refresh_annual()
             return
-        sub = {0: 0, 3: 1, 4: 2}[sub]
+        sub = {0: 0, 4: 1, 5: 2}[sub]
         if sub == 0:
             rows, count = [], {}
             for h in w.history:
@@ -480,15 +502,63 @@ class App(tk.Tk):
         for n, (first, _, r, es) in enumerate(sorted(items, key=lambda x: x[:2]), start=1):
             wins, losses, absences = (sum(e[k] for e in es) for k in ('w', 'l', 'a'))
             last = w.basho_index if r.active else r.retired_at
-            promo = w.basho_name(first) + ('(開始時)' if r.career and r.career[0]['rank'] == '横綱' else '')
+            start = r.career and r.career[0]['rank'] == '横綱'
+            promo = w.basho_name(first) + ('(開始時)' if start else '')
+            pre = pre_promotion(w, [] if start else [e for e in r.career if e['b'] < first], 2)
             end = '現役' if r.active else w.basho_name(r.retired_at)
             rows.append((str(r.id), (
-                n, r.shikona, r.shusshin, promo, int(r.age - (last - first) / 6), len(es),
+                n, r.shikona, r.shusshin, promo, *pre, int(r.age - (last - first) / 6), len(es),
                 record_text(wins, losses, absences) if es else '',
                 f'{wins / (wins + losses):.3f}' if wins + losses else '',
                 sum(e['yusho'] for e in es), r.yusho, end,
             ), ('lead',) if r.active else ()))
         self.fill(self.t_yokozuna, rows[::-1])
+
+    def refresh_ozeki(self):
+        """歴代大関。再昇進は代を空けて載せる。陥落翌場所の10勝による特例復帰は昇進に数えない"""
+        w = self.world
+        items = []
+        for r in w.rikishi.values():
+            if r.best_key[0] > 1:
+                continue
+            es = list(r.career)
+            # 番付発表後、まだ取っていない今場所に新大関・再大関なら今場所も昇進として扱う
+            now = r.active and r.rank == '大関' and not (es and es[-1]['b'] == w.basho_index)
+            ranks = [e['rank'] for e in es] + (['大関'] if now else [])
+            for i, rank in enumerate(ranks):
+                prev = ranks[i - 1] if i else None
+                if rank != '大関' or prev in ('大関', '横綱'):
+                    continue
+                if i >= 2 and prev == '関脇' and ranks[i - 2] == '大関':
+                    continue  # 特例復帰
+                b = es[i]['b'] if i < len(es) else w.basho_index
+                n = 0  # この昇進からの大関在位(特例復帰をはさんでも続けて数える)
+                for j in range(i, len(ranks)):
+                    if ranks[j] == '大関':
+                        n += 1
+                    elif not (ranks[j] == '関脇' and j + 1 < len(ranks) and ranks[j + 1] == '大関'):
+                        break
+                items.append((b, r.id, r, i == 0, es[max(0, i - 3):i], n,
+                              any(x == '大関' for x in ranks[:i])))
+        rows, num = [], 0
+        for b, _, r, start, pre, n, again in sorted(items, key=lambda x: x[:2]):
+            if not again:
+                num += 1
+            last = w.basho_index if r.active else r.retired_at
+            rows.append((f'{r.id}:{b}', (
+                '' if again else num, r.shikona, r.shusshin,
+                w.basho_name(b) + ('(開始時)' if start else '(再昇進)' if again else ''),
+                *pre_promotion(w, [] if start else pre, 3, with_rank=True),
+                '' if start else f'{sum(e["w"] for e in pre)}勝',
+                int(r.age - (last - b) / 6), n, r.best_label,
+                '現役' if r.active else w.basho_name(r.retired_at),
+            ), ('lead',) if r.active and r.rank == '大関' else ()))
+        self.fill(self.t_ozeki, rows[::-1])
+
+    def open_ozeki(self, tree):
+        sel = tree.selection()
+        if sel:
+            DetailWindow(self, self.world.rikishi[int(sel[0].split(':')[0])])
 
     def refresh_annual(self):
         w = self.world
