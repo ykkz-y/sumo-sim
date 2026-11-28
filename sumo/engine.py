@@ -25,6 +25,10 @@ CONTEND_START_DAY = 11  # この日の取組から
 CONTEND_GAP = 1         # 幕内の最少敗数との差がこれ以内の力士が対象
 CONTEND_BONUS = 120     # 取組編成で優先する強さ
 
+JURYO_LEND_POOL = 6     # 幕内が奇数の日は、十両の上位この人数の中から1人借りる
+JURYO_OPP_RANGE = 3    # 幕内に借りた十両力士の相手は、幕内最下位からこの枚数以内の前頭
+JURYO_OPP_PENALTY = 400  # それより上と組むときの罰点(ほかに組めないときだけ組まれる)
+
 STYLE_W = {
     '押し': {'oshi': .45, 'yotsu': .05, 'waza': .10, 'speed': .20, 'power': .20},
     '四つ': {'oshi': .10, 'yotsu': .45, 'waza': .10, 'speed': .10, 'power': .25},
@@ -66,13 +70,34 @@ def overall(r):
 
 # ---------------------------------------------------------------- 力士生成
 
+ALL_NAMES = sorted({p + s for p in data.PREFIX for s in data.SUFFIX
+                    if len(p + s) <= 5 and p + s not in data.BLOCKED_NAMES})
+NAME_REUSE_POOL = 100  # 名前が尽きたら、引退から時間のたった順にこの数の中から引き継ぐ
+
+
 def gen_name(world):
+    """新しい四股名。部品の組み合わせ(約5400通り)が尽きたら、引退力士の四股名を引き継ぐ"""
     rng = world.rng
-    while True:
+    for _ in range(200):
         name = rng.choice(data.PREFIX) + rng.choice(data.SUFFIX)
         if name not in world.used_names and name not in data.BLOCKED_NAMES and len(name) <= 5:
             world.used_names.add(name)
             return name
+    # 未使用の名前が少なくなったら、残りから直接選ぶ
+    free = [n for n in ALL_NAMES if n not in world.used_names]
+    if free:
+        name = rng.choice(free)
+        world.used_names.add(name)
+        return name
+    # すべて使い切ったら、現役が名乗っていない四股名を、最後の名乗り手の引退が古いものから引き継ぐ
+    # (現実の二代目・三代目のように)。横綱の四股名は止め名として引き継がない
+    taken = {r.shikona for r in world.rikishi.values() if r.active or r.best_key[0] == 0}
+    last = {}
+    for r in world.rikishi.values():
+        if not r.active:
+            last[r.shikona] = max(last.get(r.shikona, -1), r.retired_at)
+    cands = sorted((n for n in ALL_NAMES if n not in taken), key=lambda n: (last.get(n, -1), n))
+    return rng.choice(cands[:NAME_REUSE_POOL])
 
 
 def rand_talent(rng):
@@ -306,6 +331,8 @@ def contenders(world, rs, day):
     best = min(lost(r) for r in world.active('幕内'))
     res = {}
     for r in rs:
+        if r.rank == '十両':  # 幕内に借りた十両力士は優勝争いに数えない
+            continue
         if lost(r) - best <= CONTEND_GAP:
             n_upper = sum(1 for i in r.opponents if RANK_ORDER[world.rikishi[i].rank] <= 2)
             res[r.id] = (lost(r) - best, r.rank != '前頭' or n_upper < WARI_MAX_UPPER)
@@ -327,8 +354,18 @@ def make_pairs(rs, day, wari=None, contend=None, broken=None):
     n_san = sum(1 for r in rs if RANK_ORDER[r.rank] <= 3)
     wari = wari or {}
     contend = contend or {}
+    bottom = max((r.num for r in rs if r.rank == '前頭'), default=0)
 
     def cost(a, b):
+        # 幕内が奇数の日に借りた十両力士は、現実と同じく前頭の最下位近くとだけ当てる
+        if '十両' in (a.rank, b.rank):
+            o = b if a.rank == '十両' else a
+            far = bottom - o.num if o.rank == '前頭' else bottom + 10
+            if far > JURYO_OPP_RANGE:
+                return base_cost(a, b) + JURYO_OPP_PENALTY + far * 10
+        return base_cost(a, b)
+
+    def base_cost(a, b):
         ia, ib = idx[a.id], idx[b.id]
         if a.id in contend and b.id in contend and max(RANK_ORDER[a.rank], RANK_ORDER[b.rank]) > 1:
             # 横綱・大関どうしは予定日に必ず当たるので、ここでは前倒ししない
@@ -483,8 +520,14 @@ def advance_day(world):
             r.absences += 1
     m_act = [r for r in mk if not r.kyujo]
     j_act = [r for r in jr if not r.kyujo]
-    if len(m_act) % 2 == 1 and j_act:  # 幕内が奇数なら十両上位から1人借りる
-        m_act.append(j_act.pop(0))
+    if len(m_act) % 2 == 1 and j_act:
+        # 幕内が奇数なら十両上位から1人借りる。現実と同じく日替わりにするため、
+        # 今場所まだ幕内力士と当たった数の少ない者を選ぶ(同じ相手との再戦を避けられる)
+        def n_mk(r):
+            return sum(1 for i in r.opponents if world.rikishi[i].division == '幕内')
+        j = min(j_act[:JURYO_LEND_POOL], key=lambda r: (n_mk(r), j_act.index(r)))
+        j_act.remove(j)
+        m_act.append(j)
     leader = max((r.wins for r in mk), default=0)
     bouts = []
     wari = wari_targets(world, m_act, day)
