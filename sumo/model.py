@@ -10,7 +10,7 @@ ABIL_JP = {'oshi': '突き押し', 'yotsu': '四つ', 'waza': '技', 'speed': '�
 STYLES = ['押し', '四つ', '技']
 RANK_ORDER = {'横綱': 0, '大関': 1, '関脇': 2, '小結': 3, '前頭': 4, '十両': 5}
 SANSHO = ['殊勲賞', '敢闘賞', '技能賞']
-SAVE_VERSION = 2
+SAVE_VERSION = 3
 
 
 def rank_label(rank, num, side):
@@ -31,6 +31,7 @@ class Rikishi:
     cur: dict
     pot: dict
     peak_age: float
+    heya: int = -1  # 所属部屋の id (World.heya の添字)
     division: str = '十両'
     rank: str = '十両'
     num: int = 1
@@ -114,6 +115,7 @@ class World:
         self.h2h = {}           # 'a-b' (a<b) -> [aの勝ち, bの勝ち]
         self.news = []
         self.used_names = set()
+        self.heya = []          # 部屋 (sumo/heya.py)
 
     def active(self, division=None):
         rs = [r for r in self.rikishi.values() if r.active and (division is None or r.division == division)]
@@ -129,17 +131,18 @@ class World:
             'version': SAVE_VERSION, 'seed': self.seed, 'start_year': self.start_year,
             'basho_index': self.basho_index, 'day': self.day, 'finished': self.finished,
             'next_id': self.next_id, 'days': self.days, 'history': self.history, 'h2h': self.h2h,
-            'news': self.news, 'used_names': sorted(self.used_names),
+            'news': self.news, 'used_names': sorted(self.used_names), 'heya': self.heya,
             'rikishi': [asdict(r) for r in self.rikishi.values()],
         }
 
     @classmethod
     def from_dict(cls, d):
-        if d.get('version') == 1:  # 能力値の目盛りを広げる前のデータは変換する
+        version = d.get('version')
+        if version == 1:  # 能力値の目盛りを広げる前のデータは変換する
             for r in d['rikishi']:
                 for k in ('cur', 'pot'):
                     r[k] = {a: max(1.0, min(100.0, 1.25 * v - 26.25)) for a, v in r[k].items()}
-        elif d.get('version') != SAVE_VERSION:
+        elif version not in (2, SAVE_VERSION):
             raise ValueError('対応していないセーブデータです')
         w = cls()
         for k in ('seed', 'start_year', 'basho_index', 'day', 'finished', 'next_id', 'days',
@@ -149,6 +152,11 @@ class World:
         w.rikishi = {r['id']: Rikishi.from_dict(r) for r in d['rikishi']}
         for r in w.rikishi.values():
             r.recompute_best()
+        w.heya = d.get('heya', [])
+        if not w.heya:  # 部屋制度を入れる前のデータは、部屋を作って割り振る
+            from . import heya
+            heya.create_initial(w)
+            heya.assign_all(w)
         return w
 
     def save(self, path):

@@ -3,7 +3,7 @@ import bisect
 import math
 import random
 
-from . import data
+from . import data, heya
 from .model import ABILS, RANK_ORDER, SANSHO, Rikishi, World
 
 MAKUUCHI_SIZE = 42
@@ -75,9 +75,16 @@ ALL_NAMES = sorted({p + s for p in data.PREFIX for s in data.SUFFIX
 NAME_REUSE_POOL = 100  # 名前が尽きたら、引退から時間のたった順にこの数の中から引き継ぐ
 
 
-def gen_name(world):
-    """新しい四股名。部品の組み合わせ(約5400通り)が尽きたら、引退力士の四股名を引き継ぐ"""
+def gen_name(world, kan=None):
+    """新しい四股名。部品の組み合わせ(約5400通り)が尽きたら、引退力士の四股名を引き継ぐ。
+    kan (部屋の冠) を渡すと、それを頭に付けた名前を優先する"""
     rng = world.rng
+    if kan:
+        for _ in range(40):
+            name = kan + rng.choice(data.SUFFIX)
+            if name not in world.used_names and name not in data.BLOCKED_NAMES and len(name) <= 5:
+                world.used_names.add(name)
+                return name
     for _ in range(200):
         name = rng.choice(data.PREFIX) + rng.choice(data.SUFFIX)
         if name not in world.used_names and name not in data.BLOCKED_NAMES and len(name) <= 5:
@@ -112,13 +119,15 @@ def rand_talent(rng):
 def gen_rikishi(world, age, talent=None):
     rng = world.rng
     talent = rand_talent(rng) if talent is None else talent
+    h = heya.pick_heya(world) if world.heya else -1
+    kan = world.heya[h]['kan'] if h >= 0 and rng.random() < heya.KANMURI_RATE else None
     style = rng.choices(['押し', '四つ', '技'], [45, 40, 15])[0]
     pot = {k: talent + STYLE_BIAS[style].get(k, 0) + rng.gauss(0, 4) for k in ABILS}
     pot['mental'] = rng.gauss(talent * 0.5 + 25, 10)
     pot = {k: clamp(to_abil(v), 1, 100) for k, v in pot.items()}
     weight = {'押し': rng.gauss(168, 14), '四つ': rng.gauss(162, 12), '技': rng.gauss(132, 11)}[style]
     r = Rikishi(
-        id=world.next_id, shikona=gen_name(world),
+        id=world.next_id, shikona=gen_name(world, kan), heya=h,
         shusshin=rng.choices([s for s, _ in data.SHUSSHIN], [w for _, w in data.SHUSSHIN])[0],
         age=age, height=int(clamp(rng.gauss(184, 6), 168, 204)), weight=int(clamp(weight, 100, 230)),
         style=style, cur=dict(pot), pot=pot, peak_age=rng.uniform(26, 30.5), debut=world.basho_index,
@@ -141,7 +150,13 @@ def new_world(seed=None):
         w.seed = seed
         w.rng = random.Random(seed)
     rng = w.rng
-    cands = [gen_rikishi(w, rng.uniform(20, 35.5)) for _ in range(125)]
+    heya.create_initial(w)
+    cands = []
+    for _ in range(125):  # 関取の多い部屋を避けて割り振るため、1人ずつ仮に登録しながら作る
+        r = gen_rikishi(w, rng.uniform(20, 35.5))
+        cands.append(r)
+        w.rikishi[r.id] = r
+    w.rikishi = {}
     cands.sort(key=overall, reverse=True)
     for r in cands[MAKUUCHI_SIZE + JURYO_SIZE:]:
         w.used_names.discard(r.shikona)
@@ -310,7 +325,7 @@ def wari_targets(world, rs, day):
         n_upper = sum(1 for i in c.opponents if RANK_ORDER[world.rikishi[i].rank] <= 2)
         if n_upper >= WARI_MAX_UPPER:
             continue
-        unfaced = [u for u in rs if u.id not in c.opponents]
+        unfaced = [u for u in rs if u.id not in c.opponents and not heya.same(u, c)]
         ups = [u for u in unfaced if RANK_ORDER[u.rank] <= 1] or [u for u in unfaced if u.rank == '関脇']
         if ups:
             res[c.id] = {u.id for u in ups}
@@ -351,6 +366,7 @@ def make_pairs(rs, day, wari=None, contend=None, broken=None):
     ただし横綱・大関どうしの対戦は先に確定させ、崩さない。
     """
     idx = {r.id: i for i, r in enumerate(rs)}
+    mates = {r.id: {x.id for x in rs if x is not r and heya.same(r, x)} for r in rs}  # 同部屋 (当てない)
     n_san = sum(1 for r in rs if RANK_ORDER[r.rank] <= 3)
     wari = wari or {}
     contend = contend or {}
@@ -398,10 +414,12 @@ def make_pairs(rs, day, wari=None, contend=None, broken=None):
         a = remaining[0]
         if not allow_rematch:
             ids = {r.id for r in remaining}
-            a = min(remaining, key=lambda r: len(ids.difference(r.opponents)))
+            a = min(remaining, key=lambda r: len(ids.difference(r.opponents, mates[r.id])))
         rest = [x for x in remaining if x is not a]
         cands = []
         for b in rest:
+            if b.id in mates[a.id]:  # 同部屋は当てない
+                continue
             rematch = b.id in a.opponents
             if rematch and not allow_rematch:
                 continue
@@ -416,7 +434,7 @@ def make_pairs(rs, day, wari=None, contend=None, broken=None):
     def improve(pairs):
         """2組の相手を入れ替えて不自然な取組を減らす"""
         def ok(a, b):
-            return b.id not in a.opponents
+            return b.id not in a.opponents and not heya.same(a, b)
         for _ in range(20):
             changed = False
             for i in range(len(pairs)):
@@ -447,17 +465,20 @@ def make_pairs(rs, day, wari=None, contend=None, broken=None):
 
     def target_of(a, b):
         return 15 - (idx[a.id] + idx[b.id] - 1)
+
+    def todo(a, b):  # これから当てる必要がある組 (同部屋は当たらない)
+        return b.id not in a.opponents and not heya.same(a, b)
     left = 16 - day  # 今日を含む残り日数
     # 三役との対戦に使える日数 = 残り日数 - 予定日が先にある横綱・大関どうしの対戦
-    free = {a.id: left - sum(1 for b in ups if b is not a and b.id not in a.opponents and target_of(a, b) > day)
+    free = {a.id: left - sum(1 for b in ups if b is not a and todo(a, b) and target_of(a, b) > day)
             for a in ups}
     free.update({a.id: left for a in sans})
-    need = {a.id: sum(1 for b in sans if b.id not in a.opponents) for a in ups}
-    need.update({a.id: sum(1 for b in ups if b.id not in a.opponents) for a in sans})
+    need = {a.id: sum(1 for b in sans if todo(a, b)) for a in ups}
+    need.update({a.id: sum(1 for b in ups if todo(a, b)) for a in sans})
     due = []
     for i, a in enumerate(ups):
         for b in ups[i + 1:] + sans:
-            if b.id in a.opponents:
+            if not todo(a, b):
                 continue
             target = target_of(a, b)
             slack = min(free[a.id] - need[a.id], free[b.id] - need[b.id])
@@ -678,6 +699,10 @@ def finish_basho(world):
     world.finished = True
     world.news.append(f'優勝: {champ.shikona}({champ.label()}) {champ.record()} {champ.yusho}回目'
                       + (f' ※{playoff}' if playoff else ''))
+    if playoff:
+        same = [(x, y) for i, x in enumerate(cands) for y in cands[i + 1:] if heya.same(x, y)]
+        for x, y in same:
+            world.news.append(f'同部屋決定戦: {heya.heya_name(world, x)}部屋の{x.shikona}と{y.shikona}')
     for s in SANSHO:
         world.news.append(f'{s}: ' + ('、'.join(f'{r.shikona}({r.record()})' for r in sansho[s]) or '該当なし'))
     if world.basho_index % 6 == 5:  # 九州場所で年間最多勝を発表
@@ -730,8 +755,10 @@ def decide_retirements(world, news):
                 p += 0.3
             retiring = rng.random() < p
         if retiring:
-            news.append(f'引退: {r.shikona}({r.label()}、{int(r.age)}歳、最高位{r.best_label})')
+            news.append(f'引退: {r.shikona}({r.label()}、{int(r.age)}歳、最高位{r.best_label}、'
+                        f'{heya.heya_name(world, r)}部屋)')
             retire(world, r, '引退')
+            heya.on_retire(world, r, news)
 
 
 def yokozuna_status(r):
@@ -885,7 +912,7 @@ def make_banzuke(world, news, decide=None):
         world.rikishi[r.id] = r
         pool.append(r)
         pos[r.id] = 1000 + i
-        news.append(f'新十両: {r.shikona}({r.shusshin}出身、{int(r.age)}歳)')
+        news.append(f'新十両: {r.shikona}({heya.heya_name(world, r)}部屋、{r.shusshin}出身、{int(r.age)}歳)')
 
     pool.sort(key=lambda r: (pos[r.id], old_key.get(r.id, (9, 0, 0))))
     slots = [('前頭', i // 2 + 1, '東西'[i % 2]) for i in range(n_mae)]
@@ -962,6 +989,7 @@ def next_basho(world, decide=None):
     decide_retirements(world, news)
     make_banzuke(world, news, decide)
     world.basho_index += 1
+    heya.update(world, news)
     for r in world.active():
         if r.career:
             develop(r, world.rng)
@@ -969,7 +997,7 @@ def next_basho(world, decide=None):
             r.debut = world.basho_index
         r.injury = max(0.0, r.injury * world.rng.uniform(0.35, 0.7) - 3)
     order = ['新横綱', '横綱昇進見送り', '新大関', '大関昇進見送り', '大関復帰', '大関陥落', 'カド番',
-             '新入幕', '再入幕', '引退', '新十両', '幕下陥落']
+             '新入幕', '再入幕', '引退', '新十両', '幕下陥落', '部屋創設', '部屋継承', '部屋閉鎖']
     news.sort(key=lambda s: order.index(s.split(':')[0]))
     world.news = [f'{world.basho_name()} 番付発表'] + news
     start_basho(world)

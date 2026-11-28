@@ -6,7 +6,7 @@ import tkinter.font as tkfont
 from datetime import datetime
 from tkinter import filedialog, messagebox, ttk
 
-from . import engine
+from . import engine, heya
 from .model import ABIL_JP, ABILS, SANSHO, STYLES, World
 
 FONT = ('Yu Gothic UI', 10)
@@ -210,10 +210,11 @@ class App(tk.Tk):
         self.nb.bind('<<NotebookTabChanged>>', lambda e: self.refresh())
 
         banzuke_cols = [
-            ('rank', '番付', 110, 'w'), ('name', '四股名', 100, 'w'), ('w', '勝', 34, 'e'), ('l', '敗', 34, 'e'),
+            ('rank', '番付', 110, 'w'), ('name', '四股名', 100, 'w'), ('heya', '部屋', 80, 'w'),
+            ('w', '勝', 34, 'e'), ('l', '敗', 34, 'e'),
             ('a', '休', 34, 'e'), ('stars', '星取表', 270, 'w'), ('style', '型', 44, 'center'),
             ('age', '年齢', 44, 'e'), ('ovr', '実力', 44, 'e'), ('cond', '調子', 50, 'center'),
-            ('inj', '怪我', 50, 'center'), ('from', '出身', 100, 'w'), ('yusho', '優勝', 44, 'e'),
+            ('inj', '怪我', 50, 'center'), ('from', '出身', 90, 'w'), ('yusho', '優勝', 44, 'e'),
         ]
         f, self.t_makuuchi = self.tree(self.nb, banzuke_cols, self.open_selected)
         self.nb.add(f, text='幕内 番付・星取表')
@@ -257,21 +258,23 @@ class App(tk.Tk):
         self.nb.add(rec, text='記録')
         self.rec_nb = rec
         f, self.t_yusho = self.tree(rec, [
-            ('b', '場所', 150, 'w'), ('name', '優勝', 100, 'w'), ('rank', '番付', 90, 'w'),
+            ('b', '場所', 150, 'w'), ('name', '優勝', 100, 'w'), ('heya', '部屋', 80, 'w'),
+            ('rank', '番付', 90, 'w'),
             ('rec', '成績', 80, 'center'), ('n', '回数', 44, 'e'), ('po', '決定戦', 200, 'w'),
             ('s1', '殊勲賞', 150, 'w'), ('s2', '敢闘賞', 150, 'w'), ('s3', '技能賞', 100, 'w'),
         ], self.open_champion)
         rec.add(f, text='歴代優勝')
         f, self.t_yokozuna = self.tree(rec, [
-            ('n', '代', 44, 'e'), ('name', '四股名', 100, 'w'), ('from', '出身', 90, 'w'),
-            ('promo', '昇進場所', 200, 'w'), ('p2', '2場所前', 110, 'w'), ('p1', '直前場所', 110, 'w'), ('age', '昇進年齢', 64, 'e'),
+            ('n', '代', 44, 'e'), ('name', '四股名', 100, 'w'), ('heya', '部屋', 80, 'w'),
+            ('from', '出身', 90, 'w'), ('promo', '昇進場所', 200, 'w'), ('p2', '2場所前', 110, 'w'),
+            ('p1', '直前場所', 110, 'w'), ('age', '昇進年齢', 64, 'e'),
             ('nb', '在位', 50, 'e'), ('rec', '横綱での成績', 130, 'center'), ('pct', '勝率', 60, 'e'), ('yy', '横綱で優勝', 74, 'e'),
             ('yusho', '通算優勝', 64, 'e'), ('end', '引退', 150, 'w'),
         ], self.open_selected)
         rec.add(f, text='歴代横綱')
         f, self.t_ozeki = self.tree(rec, [
-            ('n', '代', 44, 'e'), ('name', '四股名', 100, 'w'), ('from', '出身', 90, 'w'),
-            ('promo', '昇進場所', 200, 'w'), ('p3', '3場所前', 150, 'w'), ('p2', '2場所前', 150, 'w'),
+            ('n', '代', 44, 'e'), ('name', '四股名', 100, 'w'), ('heya', '部屋', 80, 'w'),
+            ('from', '出身', 90, 'w'), ('promo', '昇進場所', 200, 'w'), ('p3', '3場所前', 150, 'w'), ('p2', '2場所前', 150, 'w'),
             ('p1', '直前場所', 150, 'w'), ('sum', '3場所計', 60, 'e'),
             ('age', '昇進年齢', 64, 'e'), ('nb', '大関在位', 64, 'e'), ('best', '最高位', 80, 'w'),
             ('end', '引退', 150, 'w'),
@@ -308,11 +311,27 @@ class App(tk.Tk):
         ], self.open_selected)
         tf.pack(fill='both', expand=True)
         rec.add(f, text='過去の番付')
+        f = ttk.Frame(rec)
+        top = ttk.Frame(f, padding=4)
+        top.pack(fill='x')
+        self.closed_var = tk.BooleanVar(value=False)
+        ttk.Checkbutton(top, text='閉鎖した部屋も表示', variable=self.closed_var,
+                        command=self.refresh).pack(side='left')
+        ttk.Label(top, text='(行をダブルクリックで師匠の系譜と所属力士)').pack(side='left', padx=12)
+        tf, self.t_heya = self.tree(f, [
+            ('name', '部屋', 90, 'w'), ('kan', '冠', 44, 'center'), ('master', '師匠', 150, 'w'),
+            ('n', '代', 36, 'e'), ('mk', '幕内', 44, 'e'), ('jr', '十両', 44, 'e'), ('yusho', '優勝', 44, 'e'),
+            ('yoko', '横綱', 44, 'e'), ('ozeki', '大関', 44, 'e'), ('san', '三役', 44, 'e'),
+            ('maku', '幕内力士', 64, 'e'), ('top', '代表的な力士', 200, 'w'), ('from', '創設', 220, 'w'),
+            ('state', '状態', 150, 'w'),
+        ], self.open_heya)
+        tf.pack(fill='both', expand=True)
+        rec.add(f, text='部屋')
 
         f = ttk.Frame(self.nb)
         top = ttk.Frame(f, padding=4)
         top.pack(fill='x')
-        ttk.Label(top, text='四股名で絞り込み: ').pack(side='left')
+        ttk.Label(top, text='四股名・部屋で絞り込み: ').pack(side='left')
         self.filter_var = tk.StringVar()
         self.filter_var.trace_add('write', lambda *a: self.refresh())
         ttk.Entry(top, textvariable=self.filter_var, width=16).pack(side='left')
@@ -321,8 +340,8 @@ class App(tk.Tk):
                         command=self.refresh).pack(side='left', padx=12)
         ttk.Label(top, text='(行をダブルクリックで詳細・編集)').pack(side='left')
         tf, self.t_meikan = self.tree(f, [
-            ('name', '四股名', 110, 'w'), ('state', '現在', 110, 'w'), ('best', '最高位', 100, 'w'),
-            ('age', '年齢', 44, 'e'), ('from', '出身', 100, 'w'), ('style', '型', 44, 'center'),
+            ('name', '四股名', 110, 'w'), ('heya', '部屋', 80, 'w'), ('state', '現在', 110, 'w'),
+            ('best', '最高位', 100, 'w'), ('age', '年齢', 44, 'e'), ('from', '出身', 100, 'w'), ('style', '型', 44, 'center'),
             ('nb', '幕内場所', 70, 'e'), ('w', '幕内勝', 60, 'e'), ('l', '幕内敗', 60, 'e'),
             ('yusho', '優勝', 44, 'e'), ('sansho', '三賞', 44, 'e'), ('kin', '金星', 44, 'e'),
         ], self.open_selected)
@@ -334,7 +353,8 @@ class App(tk.Tk):
     def current_row(self, r, top):
         tags = ('kyujo',) if r.kyujo else ('lead',) if r.division == '幕内' and r.wins == top and self.world.day else ()
         return (str(r.id), (
-            r.label() + (' (カド番)' if r.kadoban else ''), r.shikona, r.wins, r.losses, r.absences or '',
+            r.label() + (' (カド番)' if r.kadoban else ''), r.shikona, heya.heya_name(self.world, r),
+            r.wins, r.losses, r.absences or '',
             r.stars, r.style, int(r.age), round(engine.overall(r)), cond_text(r), injury_text(r),
             r.shusshin, r.yusho or '',
         ), tags)
@@ -453,6 +473,9 @@ class App(tk.Tk):
         if sub == 3:
             self.refresh_annual()
             return
+        if sub == 6:
+            self.refresh_heya()
+            return
         sub = {0: 0, 4: 1, 5: 2}[sub]
         if sub == 0:
             rows, count = [], {}
@@ -460,8 +483,8 @@ class App(tk.Tk):
                 c = w.rikishi[h['yusho']]
                 count[c.id] = count.get(c.id, 0) + 1
                 names = [', '.join(w.rikishi[i].shikona for i in h['sansho'][s]) or '―' for s in SANSHO]
-                rows.append((f'h{h["b"]}', (w.basho_name(h['b']), c.shikona, h['label'],
-                                           f'{h["w"]}勝{h["l"]}敗', count[c.id], h['playoff'], *names), ()))
+                rows.append((f'h{h["b"]}', (w.basho_name(h['b']), c.shikona, heya.heya_name(w, c), h['label'],
+                                            f'{h["w"]}勝{h["l"]}敗', count[c.id], h['playoff'], *names), ()))
             self.fill(self.t_yusho, rows[::-1])
         elif sub == 1:
             fn = RANKINGS[self.rank_var.get()]
@@ -507,7 +530,7 @@ class App(tk.Tk):
             pre = pre_promotion(w, [] if start else [e for e in r.career if e['b'] < first], 2)
             end = '現役' if r.active else w.basho_name(r.retired_at)
             rows.append((str(r.id), (
-                n, r.shikona, r.shusshin, promo, *pre, int(r.age - (last - first) / 6), len(es),
+                n, r.shikona, heya.heya_name(w, r), r.shusshin, promo, *pre, int(r.age - (last - first) / 6), len(es),
                 record_text(wins, losses, absences) if es else '',
                 f'{wins / (wins + losses):.3f}' if wins + losses else '',
                 sum(e['yusho'] for e in es), r.yusho, end,
@@ -546,7 +569,7 @@ class App(tk.Tk):
                 num += 1
             last = w.basho_index if r.active else r.retired_at
             rows.append((f'{r.id}:{b}', (
-                '' if again else num, r.shikona, r.shusshin,
+                '' if again else num, r.shikona, heya.heya_name(w, r), r.shusshin,
                 w.basho_name(b) + ('(開始時)' if start else '(再昇進)' if again else ''),
                 *pre_promotion(w, [] if start else pre, 3, with_rank=True),
                 '' if start else f'{sum(e["w"] for e in pre)}勝',
@@ -579,15 +602,61 @@ class App(tk.Tk):
         if sel:
             DetailWindow(self, self.world.rikishi[int(sel[0].split(':')[1])])
 
+    def heya_stats(self):
+        """部屋ごとの所属力士の集計。{部屋id: 集計の辞書}
+        best は最高位が [横綱, 大関, 関脇・小結] だった力士の数"""
+        w = self.world
+        st = {h['id']: {'mk': 0, 'jr': 0, 'yusho': 0, 'best': [0, 0, 0], 'maku': 0, 'rs': []} for h in w.heya}
+        for r in w.rikishi.values():
+            if r.heya < 0:
+                continue
+            x = st[r.heya]
+            x['rs'].append(r)
+            if r.active:
+                x['mk' if r.division == '幕内' else 'jr'] += 1
+            x['yusho'] += r.yusho
+            if r.best_key[0] <= 3:
+                x['best'][min(r.best_key[0], 2)] += 1
+            x['maku'] += r.best_key[0] <= 4
+        return st
+
+    def refresh_heya(self):
+        w = self.world
+        st = self.heya_stats()
+        rows = []
+        for h in w.heya:
+            if not heya.is_open(h) and not self.closed_var.get():
+                continue
+            x = st[h['id']]
+            stars = sorted((r for r in x['rs'] if r.best_key[0] <= 4), key=lambda r: (r.best_key, -r.yusho))[:2]
+            parent = f'({w.heya[h["parent"]]["name"]}から独立)' if h['parent'] >= 0 else ''
+            rows.append((x['yusho'], x['mk'] + x['jr'], h['id'], (str(h['id']), (
+                h['name'], h['kan'], heya.master_text(w, h) if heya.is_open(h) else '', len(h['masters']),
+                x['mk'] or '', x['jr'] or '', x['yusho'] or '', x['best'][0] or '', x['best'][1] or '',
+                x['best'][2] or '', x['maku'] or '',
+                '、'.join(f'{r.shikona}({r.best_label[1:]})' for r in stars),
+                ('開始時から' if h['founded'] < 0 else w.basho_name(h['founded'])) + parent,
+                '存続' if heya.is_open(h) else f'{w.basho_name(h["closed"])}に閉鎖',
+            ), () if heya.is_open(h) else ('kyujo',))))
+        rows.sort(key=lambda t: (-t[0], -t[1], t[2]))
+        self.fill(self.t_heya, [t[3] for t in rows])
+
+    def open_heya(self, tree):
+        sel = tree.selection()
+        if sel:
+            HeyaWindow(self, self.world.heya[int(sel[0])])
+
     def refresh_meikan(self):
         w = self.world
         text = self.filter_var.get().strip()
-        rs = [r for r in w.rikishi.values() if (r.active or self.retired_var.get()) and text in r.shikona]
+        rs = [r for r in w.rikishi.values() if (r.active or self.retired_var.get())
+              and (text in r.shikona or (text and text in heya.heya_name(w, r)))]
         rs.sort(key=lambda r: (not r.active, r.key() if r.active else tuple(r.best_key), -r.yusho))
         rows = []
         for r in rs:
             n, wins, losses, _ = r.makuuchi_total()
-            rows.append((str(r.id), (r.shikona, self.state_text(r), r.best_label, int(r.age), r.shusshin, r.style,
+            rows.append((str(r.id), (r.shikona, heya.heya_name(w, r), self.state_text(r), r.best_label,
+                                     int(r.age), r.shusshin, r.style,
                                      n or '', wins or '', losses or '', r.yusho or '',
                                      sum(r.sansho.values()) or '', r.kinboshi or ''),
                          () if r.active else ('kyujo',)))
@@ -778,8 +847,11 @@ class DetailWindow(tk.Toplevel):
         self.title(r.shikona)
         n, wins, losses, absences = r.makuuchi_total()
         sansho = ' '.join(f'{s}{c}' for s, c in r.sansho.items() if c) or 'なし'
+        master = [f'{h["name"]}部屋の{i + 1}代師匠' + ('(創設)' if i == 0 and h['founded'] >= 0 else '')
+                  for h in w.heya for i, m in enumerate(h['masters']) if m['id'] == r.id]
         self.head.set(
-            f'{r.shikona}  {self.app.state_text(r)}  最高位 {r.best_label}\n'
+            f'{r.shikona}  {heya.heya_name(w, r)}部屋  {self.app.state_text(r)}  最高位 {r.best_label}'
+            + (f'  引退後 {"、".join(master)}' if master else '') + '\n'
             f'{r.shusshin}出身  {int(r.age)}歳  {r.height}cm {r.weight}kg  {r.style}相撲  '
             f'実力 {engine.overall(r):.0f}  全盛期 {r.peak_age:.0f}歳前後\n'
             f'幕内 {n}場所 {record_text(wins, losses, absences)}  優勝 {r.yusho}回  三賞 {sansho}  '
@@ -821,6 +893,58 @@ class DetailWindow(tk.Toplevel):
             self.app.changed()
 
 
+class HeyaWindow(tk.Toplevel):
+    """部屋の詳細: 創設・独立の系譜、歴代師匠、所属した力士"""
+
+    def __init__(self, app, h):
+        super().__init__(app)
+        w = app.world
+        self.title(f'{h["name"]}部屋')
+        self.geometry(f'{int(820 * app.scale)}x{int(700 * app.scale)}')
+        founded = '開始時から' if h['founded'] < 0 else f'{w.basho_name(h["founded"])}創設'
+        if h['parent'] >= 0:
+            founded += f'({w.heya[h["parent"]]["name"]}部屋から独立)'
+        children = [x['name'] for x in w.heya if x['parent'] == h['id']]
+        state = '存続' if heya.is_open(h) else f'{w.basho_name(h["closed"])}に閉鎖'
+        text = (f'{h["name"]}部屋  冠「{h["kan"]}」  {founded}  {state}'
+                + (f'\n独立した部屋: {"、".join(children)}' if children else ''))
+        ttk.Label(self, text=text, font=(FONT[0], 12), padding=8, justify='left').pack(anchor='w')
+        f, t = app.tree(self, [('n', '代', 40, 'e'), ('name', '師匠', 200, 'w'), ('from', '就任', 200, 'w'),
+                               ('to', '退任', 200, 'w')], app.open_selected)
+        t.configure(height=6)
+        f.pack(fill='x', padx=8)
+        rows = []
+        for i, m in enumerate(h['masters']):
+            name = f'{h["name"]}親方(記録なし)'
+            if m['id'] >= 0:
+                r = w.rikishi[m['id']]
+                name = heya.former(r)
+            start = '開始時から' if i == 0 and h['founded'] < 0 else w.basho_name(m['from'])
+            if i + 1 < len(h['masters']):
+                end = w.basho_name(h['masters'][i + 1]['from'])
+            else:
+                end = '' if heya.is_open(h) else w.basho_name(h['closed'])
+            iid = str(m['id']) if m['id'] >= 0 else f'm{i}'
+            rows.append((iid, (i + 1, name, start, end), ()))
+        App.fill(t, rows[::-1])
+        ttk.Label(self, text='所属した力士(最高位の順。行をダブルクリックで詳細)', padding=(8, 8, 8, 2)).pack(anchor='w')
+        f, t = app.tree(self, [
+            ('name', '四股名', 110, 'w'), ('state', '現在', 130, 'w'), ('best', '最高位', 100, 'w'),
+            ('nb', '幕内場所', 70, 'e'), ('w', '幕内勝', 60, 'e'), ('yusho', '優勝', 44, 'e'),
+            ('sansho', '三賞', 44, 'e'), ('from', '出身', 90, 'w'),
+        ], app.open_selected)
+        f.pack(fill='both', expand=True, padx=8, pady=(0, 8))
+        rs = sorted((r for r in w.rikishi.values() if r.heya == h['id']),
+                    key=lambda r: (tuple(r.best_key), -r.yusho, not r.active, r.id))
+        rows = []
+        for r in rs:
+            n, wins, _, _ = r.makuuchi_total()
+            rows.append((str(r.id), (r.shikona, app.state_text(r), r.best_label, n or '', wins or '',
+                                     r.yusho or '', sum(r.sansho.values()) or '', r.shusshin),
+                         () if r.active else ('kyujo',)))
+        App.fill(t, rows)
+
+
 class EditDialog(tk.Toplevel):
     """力士の編集。OK で力士オブジェクトを書き換え、self.ok が True になる。"""
 
@@ -854,8 +978,17 @@ class EditDialog(tk.Toplevel):
                 ttk.Spinbox(frm, from_=1, to=100, textvariable=v, width=5).grid(row=i, column=col, padx=3)
         ttk.Label(frm, text='※「現在」は場所ごとに「素質」へ向かって成長し、\n   全盛期の2年後から衰えます。',
                   foreground='#555555').grid(row=row, column=2, columnspan=3, sticky='w', padx=(24, 0))
+        # 部屋 (移籍先は存続している部屋だけ)
+        self.world = getattr(parent, 'app', parent).world
+        self.heya_ids = {h['name']: h['id'] for h in heya.open_heya(self.world)}
+        if r.heya >= 0:
+            self.heya_ids.setdefault(heya.heya_name(self.world, r), r.heya)
+        ttk.Label(frm, text='部屋').grid(row=row + 1, column=0, sticky='w', pady=2)
+        self.vars['heya'] = tk.StringVar(value=heya.heya_name(self.world, r))
+        ttk.Combobox(frm, textvariable=self.vars['heya'], values=sorted(self.heya_ids), state='readonly',
+                     width=11, height=20).grid(row=row + 1, column=1, sticky='w', padx=6)
         btns = ttk.Frame(frm)
-        btns.grid(row=row + 1, column=0, columnspan=5, sticky='e', pady=(12, 0))
+        btns.grid(row=row + 2, column=0, columnspan=5, sticky='e', pady=(12, 0))
         ttk.Button(btns, text='OK', command=self.apply).pack(side='left', padx=4)
         ttk.Button(btns, text='キャンセル', command=self.destroy).pack(side='left')
         self.bind('<Return>', lambda e: self.apply())
@@ -891,6 +1024,7 @@ class EditDialog(tk.Toplevel):
             return
         r = self.r
         r.shikona, r.shusshin, r.style = v['shikona'], v['shusshin'], v['style']
+        r.heya = self.heya_ids.get(v['heya'], r.heya)
         # 小数部は場所ごとの加齢で変わるため、表示値から動かしたときだけ上書きする
         for key, value in parsed.items():
             if value != round(getattr(r, key), 1):
