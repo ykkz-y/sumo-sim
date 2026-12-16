@@ -461,7 +461,7 @@ class App(tk.Tk):
                 count[c.id] = count.get(c.id, 0) + 1
                 names = [', '.join(w.rikishi[i].shikona for i in h['sansho'][s]) or '―' for s in SANSHO]
                 rows.append((f'h{h["b"]}', (w.basho_name(h['b']), c.shikona, h['label'],
-                                           f'{h["w"]}勝{h["l"]}敗', count[c.id], h['playoff'], *names), ()))
+                                            f'{h["w"]}勝{h["l"]}敗', count[c.id], h['playoff'], *names), ()))
             self.fill(self.t_yusho, rows[::-1])
         elif sub == 1:
             fn = RANKINGS[self.rank_var.get()]
