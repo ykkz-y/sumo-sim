@@ -780,7 +780,7 @@ def yokozuna_status(r):
 
 def ozeki_status(r):
     """大関昇進の判定。'standard'(三役で直近3場所33勝・直近10勝以上)/'borderline'(諮問候補)/None
-    起点(3場所前)は前頭1枚目でもよいが、その場合は目安を2勝引き上げる(35勝)。"""
+    起点(3場所前)は前頭1枚目でもよく、目安は三役起点と同じ。"""
     es = r.career[-3:]
     if len(es) < 3 or any(e['w'] < 8 for e in es):
         return None
@@ -788,7 +788,6 @@ def ozeki_status(r):
     if not (hira or es[0]['rank'] in ('関脇', '小結')) or any(e['rank'] not in ('関脇', '小結') for e in es[1:]):
         return None
     total, last = sum(e['w'] for e in es), es[-1]['w']
-    total -= 2 if hira else 0  # 前頭起点は2勝分厳しく見る
     if total >= 33 and last >= 10:
         return 'standard'
     if (total >= 31 and last >= 10) or (total >= 34 and last >= 9):
