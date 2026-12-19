@@ -1,12 +1,13 @@
 """tkinter による画面"""
 import os
-import sys
 import tkinter as tk
 import tkinter.font as tkfont
 from datetime import datetime
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, ttk
 
 from . import engine
+from .mobile import (ANDROID, MOBILE, OPEN, ChoicePage, Combo, PickPage, TouchScroll, Window, ask_ok, ask_yes_no,
+                     go_back, mobile_scale, setup_style, show_message, touch_tree, wrap_label)
 from .model import ABIL_JP, ABILS, SANSHO, STYLES, World
 
 FONT = ('Yu Gothic UI', 10)
@@ -15,12 +16,18 @@ FONT = ('Yu Gothic UI', 10)
 FONT_CANDIDATES = ['Yu Gothic UI', 'Meiryo UI', 'Meiryo', 'Noto Sans CJK JP', 'Noto Sans JP',
                    'Source Han Sans JP', 'Source Han Sans', 'Droid Sans Japanese', 'IPAexGothic', 'IPAGothic',
                    'TakaoGothic', 'VL Gothic', 'Hiragino Sans', 'MS Gothic']
-# Android(Pydroid 3)で動いているか
-ANDROID = hasattr(sys, 'getandroidapilevel') or 'ANDROID_ROOT' in os.environ
-# Android での画面の倍率(PCの何倍で表示するか)。大きすぎる・小さすぎるときはここを変える
-ANDROID_SCALE = 2.0
 # 場所が終わるたびに自動保存するファイル
 AUTOSAVE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'save', 'autosave.json')
+# スマホで表の左に寄せて並べる列と幅(ここにない列は、横にスクロールした先に元の順で並ぶ)
+M_BANZUKE = {'rank': 72, 'name': 74, 'w': 26, 'l': 26, 'stars': 206, 'a': 26}
+M_BOUTS = {'en': 74, 'ew': 46, 'em': 26, 'k': 92, 'wm': 26, 'ww': 46, 'wn': 74, 'er': 80, 'wr': 80}
+M_RIK_BOUTS = {'d': 54, 'm': 26, 'k': 92, 'on': 74, 'or': 78, 'orec': 80}
+M_YUSHO = {'b': 146, 'name': 74, 'rank': 78, 'rec': 80}
+M_YOKOZUNA = {'n': 36, 'name': 74, 'promo': 200, 'yusho': 64}
+M_OZEKI = {'n': 36, 'name': 74, 'promo': 200, 'sum': 60}
+M_CAREER = {'b': 146, 'rank': 78, 'rec': 80, 'note': 100, 'stars': 206}
+M_H2H = {'name': 78, 'n': 46, 'w': 40, 'l': 40, 'rate': 52, 'rank': 110}
+M_MEIKAN = {'name': 78, 'state': 100, 'best': 80, 'yusho': 44, 'age': 44}
 RANKINGS = {
     '優勝回数': lambda r: r.yusho,
     '幕内勝利数': lambda r: r.makuuchi_total()[1],
@@ -134,15 +141,26 @@ def choose_font(root):
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
-        if ANDROID:  # 高dpiの画面だと4倍以上に拡大されるので倍率を固定する
-            self.tk.call('tk', 'scaling', ANDROID_SCALE * 96 / 72)
+        if MOBILE:  # 画面の幅に合わせた倍率にする
+            self.tk.call('tk', 'scaling', mobile_scale(self) * 96 / 72)
         self.scale = self.winfo_fpixels('1i') / 96
         choose_font(self)
-        self.geometry(f'{int(1240 * self.scale)}x{int(800 * self.scale)}')
+        if ANDROID:
+            self.geometry(f'{self.winfo_screenwidth()}x{self.winfo_screenheight()}+0+0')
+        else:
+            width, height = (420, 880) if MOBILE else (1240, 800)
+            self.geometry(f'{int(width * self.scale)}x{int(height * self.scale)}')
         style = ttk.Style(self)
         style.configure('Treeview', font=FONT, rowheight=int(24 * self.scale))
         style.configure('Treeview.Heading', font=FONT)
         self.option_add('*Font', FONT)
+        if MOBILE:
+            setup_style(self, FONT, self.scale)
+            self.bind_all('<Escape>', lambda e: go_back(self))
+            try:
+                self.bind_all('<XF86Back>', lambda e: go_back(self))
+            except tk.TclError:  # このキーの名前を知らない環境
+                pass
         self.world = engine.new_world()
         self.path = None
         self.dirty = False
@@ -155,7 +173,11 @@ class App(tk.Tk):
 
     # ------------------------------------------------------------ 画面構築
 
-    def tree(self, parent, cols, on_open=None):
+    def tree(self, parent, cols, on_open=None, mobile=None, select_first=False):
+        """表を作る。スマホでは mobile({列: 幅})の列を先頭に並べ、タップで on_open を呼ぶ
+        (select_first なら、選んである行をもう一度タップしたとき)"""
+        if MOBILE and mobile:
+            cols = [(c[0], c[1], mobile.get(c[0], c[2]), c[3]) for c in cols]
         frame = ttk.Frame(parent)
         tree = ttk.Treeview(frame, columns=[c[0] for c in cols], show='headings', selectmode='browse')
         for cid, title, width, anchor in cols:
@@ -164,7 +186,7 @@ class App(tk.Tk):
         sb = ttk.Scrollbar(frame, orient='vertical', command=tree.yview)
         tree.configure(yscrollcommand=sb.set)
         sb.pack(side='right', fill='y')
-        if ANDROID:  # スマホは画面が狭いので横スクロールも付ける
+        if MOBILE:  # スマホは画面が狭いので横スクロールも付ける
             xsb = ttk.Scrollbar(frame, orient='horizontal', command=tree.xview)
             tree.configure(xscrollcommand=xsb.set)
             xsb.pack(side='bottom', fill='x')
@@ -172,7 +194,11 @@ class App(tk.Tk):
         tree.tag_configure('lead', background='#fff3c4')
         tree.tag_configure('kyujo', foreground='#999999')
         tree.tag_configure('sep', background='#dddddd')
-        if on_open:
+        if MOBILE:
+            if mobile:
+                tree.configure(displaycolumns=[*mobile, *(c[0] for c in cols if c[0] not in mobile)])
+            touch_tree(tree, self.scale, on_open, select_first)
+        elif on_open:
             tree.bind('<Double-1>', lambda e: on_open(tree))
         return frame, tree
 
@@ -183,6 +209,142 @@ class App(tk.Tk):
             tree.insert('', 'end', iid=iid, values=values, tags=tags)
 
     def _build(self):
+        self.status = tk.StringVar()
+        self.buttons = []
+        if MOBILE:
+            self._build_bar_mobile()
+        else:
+            self._build_bar()
+
+        self.nb = ttk.Notebook(self)
+        self.nb.pack(fill='both', expand=True, padx=0 if MOBILE else 6, pady=(0, 0 if MOBILE else 6))
+        self.nb.bind('<<NotebookTabChanged>>', lambda e: self.refresh())
+
+        banzuke_cols = [
+            ('rank', '番付', 110, 'w'), ('name', '四股名', 100, 'w'), ('w', '勝', 34, 'e'), ('l', '敗', 34, 'e'),
+            ('a', '休', 34, 'e'), ('stars', '星取表', 270, 'w'), ('style', '型', 44, 'center'),
+            ('age', '年齢', 44, 'e'), ('ovr', '実力', 44, 'e'), ('cond', '調子', 50, 'center'),
+            ('inj', '怪我', 50, 'center'), ('from', '出身', 100, 'w'), ('yusho', '優勝', 44, 'e'),
+        ]
+        f, self.t_makuuchi = self.tree(self.nb, banzuke_cols, self.open_selected, M_BANZUKE)
+        self.nb.add(f, text='幕内' if MOBILE else '幕内 番付・星取表')
+
+        f = ttk.Frame(self.nb)
+        top = ttk.Frame(f, padding=4)
+        top.pack(fill='x')
+        self.bout_mode = tk.StringVar(value='day')
+        ttk.Radiobutton(top, text='日別', value='day', variable=self.bout_mode,
+                        command=self.refresh).pack(side='left')
+        self.day_var = tk.StringVar()
+        self.day_box = Combo(top, textvariable=self.day_var, state='readonly', width=6)
+        self.day_box.pack(side='left', padx=(2, 0))
+        self.day_box.bind('<<ComboboxSelected>>', lambda e: (self.bout_mode.set('day'), self.refresh()))
+        if not MOBILE:
+            ttk.Label(top, text=' の取組(下ほど後半、最後が結びの一番)').pack(side='left')
+        ttk.Radiobutton(top, text='力士別', value='rikishi', variable=self.bout_mode,
+                        command=self.refresh).pack(side='left', padx=(8 if MOBILE else 24, 0))
+        self.rik_var = tk.StringVar()
+        self.rik_box = Combo(top, textvariable=self.rik_var, state='readonly', width=20, height=30)
+        self.rik_box.pack(side='left', padx=(2, 0))
+        self.rik_box.bind('<<ComboboxSelected>>', self.select_rikishi_bouts)
+        if not MOBILE:
+            ttk.Label(top, text=' の15日間').pack(side='left')
+        self.bouts_day_frame, self.t_bouts = self.tree(f, [
+            ('er', '東', 100, 'w'), ('en', '', 100, 'w'), ('ew', '成績', 70, 'center'), ('em', '', 30, 'center'),
+            ('k', '決まり手', 110, 'center'), ('wm', '', 30, 'center'), ('ww', '成績', 70, 'center'),
+            ('wn', '', 100, 'w'), ('wr', '西', 100, 'w'),
+        ], self.bout_to_rikishi, M_BOUTS)
+        self.bouts_rik_frame, self.t_rik_bouts = self.tree(f, BOUT_COLS, self.open_selected, M_RIK_BOUTS)
+        self.nb.add(f, text='取組' if MOBILE else '取組結果')
+
+        f, self.t_juryo = self.tree(self.nb, banzuke_cols, self.open_selected, M_BANZUKE)
+        self.nb.add(f, text='十両')
+
+        f = ttk.Frame(self.nb)
+        self.news = tk.Text(f, font=(FONT[0], 11), wrap='word', state='disabled', padx=10, pady=8)
+        self.news.pack(fill='both', expand=True)
+        if MOBILE:
+            TouchScroll(self.news, self.scale)
+        self.nb.add(f, text='ニュース')
+
+        rec = ttk.Notebook(self.nb)
+        rec.bind('<<NotebookTabChanged>>', lambda e: self.refresh())
+        self.nb.add(rec, text='記録')
+        self.rec_nb = rec
+        f, self.t_yusho = self.tree(rec, [
+            ('b', '場所', 150, 'w'), ('name', '優勝', 100, 'w'), ('rank', '番付', 90, 'w'),
+            ('rec', '成績', 80, 'center'), ('n', '回数', 44, 'e'), ('po', '決定戦', 200, 'w'),
+            ('s1', '殊勲賞', 150, 'w'), ('s2', '敢闘賞', 150, 'w'), ('s3', '技能賞', 100, 'w'),
+        ], self.open_champion, M_YUSHO)
+        rec.add(f, text='優勝' if MOBILE else '歴代優勝')
+        f, self.t_yokozuna = self.tree(rec, [
+            ('n', '代', 44, 'e'), ('name', '四股名', 100, 'w'), ('from', '出身', 90, 'w'),
+            ('promo', '昇進場所', 200, 'w'), ('p2', '2場所前', 110, 'w'), ('p1', '直前場所', 110, 'w'), ('age', '昇進年齢', 64, 'e'),
+            ('nb', '在位', 50, 'e'), ('rec', '横綱での成績', 130, 'center'), ('pct', '勝率', 60, 'e'), ('yy', '横綱で優勝', 74, 'e'),
+            ('yusho', '通算優勝', 64, 'e'), ('end', '引退', 150, 'w'),
+        ], self.open_selected, M_YOKOZUNA)
+        rec.add(f, text='横綱' if MOBILE else '歴代横綱')
+        f, self.t_ozeki = self.tree(rec, [
+            ('n', '代', 44, 'e'), ('name', '四股名', 100, 'w'), ('from', '出身', 90, 'w'),
+            ('promo', '昇進場所', 200, 'w'), ('p3', '3場所前', 150, 'w'), ('p2', '2場所前', 150, 'w'),
+            ('p1', '直前場所', 150, 'w'), ('sum', '3場所計', 60, 'e'),
+            ('age', '昇進年齢', 64, 'e'), ('nb', '大関在位', 64, 'e'), ('best', '最高位', 80, 'w'),
+            ('end', '引退', 150, 'w'),
+        ], self.open_ozeki, M_OZEKI)
+        rec.add(f, text='大関' if MOBILE else '歴代大関')
+        f, self.t_annual = self.tree(rec, [
+            ('y', '年', 70, 'w'), ('name', '年間最多勝', 160, 'w'), ('rec', '成績', 110, 'center'),
+            ('second', '次点', 260, 'w'),
+        ], self.open_annual)
+        rec.add(f, text='年間' if MOBILE else '年間最多勝')
+        f = ttk.Frame(rec)
+        top = ttk.Frame(f, padding=4)
+        top.pack(fill='x')
+        self.rank_var = tk.StringVar(value='優勝回数')
+        box = Combo(top, textvariable=self.rank_var, values=list(RANKINGS), state='readonly', width=16)
+        box.pack(side='left')
+        box.bind('<<ComboboxSelected>>', lambda e: self.refresh())
+        tf, self.t_ranking = self.tree(f, [
+            ('n', '順位', 50, 'e'), ('name', '四股名', 110, 'w'), ('v', '記録', 70, 'e'),
+            ('best', '最高位', 100, 'w'), ('state', '現在', 110, 'w'),
+        ], self.open_selected)
+        tf.pack(fill='both', expand=True)
+        rec.add(f, text='順位' if MOBILE else 'ランキング')
+        f = ttk.Frame(rec)
+        top = ttk.Frame(f, padding=4)
+        top.pack(fill='x')
+        self.past_var = tk.StringVar()
+        self.past_box = Combo(top, textvariable=self.past_var, state='readonly', width=24)
+        self.past_box.pack(side='left')
+        self.past_box.bind('<<ComboboxSelected>>', lambda e: self.refresh())
+        tf, self.t_past = self.tree(f, [
+            ('rank', '番付', 110, 'w'), ('name', '四股名', 110, 'w'), ('rec', '成績', 90, 'center'),
+            ('stars', '星取表', 270, 'w'), ('note', '備考', 220, 'w'),
+        ], self.open_selected)
+        tf.pack(fill='both', expand=True)
+        rec.add(f, text='番付' if MOBILE else '過去の番付')
+
+        f = ttk.Frame(self.nb)
+        top = ttk.Frame(f, padding=4)
+        top.pack(fill='x')
+        ttk.Label(top, text='絞り込み ' if MOBILE else '四股名で絞り込み: ').pack(side='left')
+        self.filter_var = tk.StringVar()
+        self.filter_var.trace_add('write', lambda *a: self.refresh())
+        ttk.Entry(top, textvariable=self.filter_var, width=10 if MOBILE else 16).pack(side='left')
+        self.retired_var = tk.BooleanVar(value=False)
+        ttk.Checkbutton(top, text='引退力士も表示', variable=self.retired_var,
+                        command=self.refresh).pack(side='left', padx=12)
+        ttk.Label(top, text='' if MOBILE else '(行をダブルクリックで詳細・編集)').pack(side='left')
+        tf, self.t_meikan = self.tree(f, [
+            ('name', '四股名', 110, 'w'), ('state', '現在', 110, 'w'), ('best', '最高位', 100, 'w'),
+            ('age', '年齢', 44, 'e'), ('from', '出身', 100, 'w'), ('style', '型', 44, 'center'),
+            ('nb', '幕内場所', 70, 'e'), ('w', '幕内勝', 60, 'e'), ('l', '幕内敗', 60, 'e'),
+            ('yusho', '優勝', 44, 'e'), ('sansho', '三賞', 44, 'e'), ('kin', '金星', 44, 'e'),
+        ], self.open_selected, M_MEIKAN)
+        tf.pack(fill='both', expand=True)
+        self.nb.add(f, text='名鑑' if MOBILE else '力士名鑑')
+
+    def _build_bar(self):
         menu = tk.Menu(self)
         m_file = tk.Menu(menu, tearoff=0)
         m_file.add_command(label='新しい世界を作る', command=self.new_world)
@@ -201,9 +363,7 @@ class App(tk.Tk):
 
         bar = ttk.Frame(self, padding=6)
         bar.pack(fill='x')
-        self.status = tk.StringVar()
         ttk.Label(bar, textvariable=self.status, font=(FONT[0], 13, 'bold')).pack(side='left')
-        self.buttons = []
         self.years = tk.IntVar(value=10)
         b = ttk.Button(bar, text='年進める', command=self.run_years)
         b.pack(side='right')
@@ -217,136 +377,41 @@ class App(tk.Tk):
         self.day_button.pack(side='right', padx=2)
         self.buttons.append(self.day_button)
 
-        self.nb = ttk.Notebook(self)
-        self.nb.pack(fill='both', expand=True, padx=6, pady=(0, 6))
-        self.nb.bind('<<NotebookTabChanged>>', lambda e: self.refresh())
+    def _build_bar_mobile(self):
+        """スマホの上の操作部: 1行目に状況、2行目に進めるボタンとメニュー"""
+        label = ttk.Label(self, textvariable=self.status, font=(FONT[0], 12, 'bold'), padding=(8, 6))
+        wrap_label(label).pack(fill='x')
+        bar = ttk.Frame(self, padding=(4, 0, 4, 6))
+        bar.pack(fill='x')
+        self.day_button = ttk.Button(bar, command=self.step_day)
+        for i, (b, weight) in enumerate((
+                (self.day_button, 4), (ttk.Button(bar, text='場所終了まで', command=lambda: self.run_basho(1)), 4),
+                (ttk.Button(bar, text='1年', command=lambda: self.run_basho(6)), 2),
+                (ttk.Button(bar, text='メニュー', command=self.mobile_menu), 3))):
+            b.grid(row=0, column=i, sticky='nsew', padx=2)
+            bar.columnconfigure(i, weight=weight, uniform='bar')
+            self.buttons.append(b)
 
-        banzuke_cols = [
-            ('rank', '番付', 110, 'w'), ('name', '四股名', 100, 'w'), ('w', '勝', 34, 'e'), ('l', '敗', 34, 'e'),
-            ('a', '休', 34, 'e'), ('stars', '星取表', 270, 'w'), ('style', '型', 44, 'center'),
-            ('age', '年齢', 44, 'e'), ('ovr', '実力', 44, 'e'), ('cond', '調子', 50, 'center'),
-            ('inj', '怪我', 50, 'center'), ('from', '出身', 100, 'w'), ('yusho', '優勝', 44, 'e'),
-        ]
-        f, self.t_makuuchi = self.tree(self.nb, banzuke_cols, self.open_selected)
-        self.nb.add(f, text='幕内 番付・星取表')
+    def mobile_menu(self):
+        cmd = ChoicePage(self, 'メニュー', '', [
+            ('何年か進める', self.choose_years), ('保存する', self.save_file),
+            ('別名で保存する', lambda: self.save_file(True)), ('セーブデータを開く', self.open_file),
+            ('力士を追加', self.add_rikishi), ('新しい世界を作る', self.new_world), ('終了', self.on_close)]).result
+        if cmd:
+            cmd()
 
-        f = ttk.Frame(self.nb)
-        top = ttk.Frame(f, padding=4)
-        top.pack(fill='x')
-        self.bout_mode = tk.StringVar(value='day')
-        ttk.Radiobutton(top, text='日別', value='day', variable=self.bout_mode,
-                        command=self.refresh).pack(side='left')
-        self.day_var = tk.StringVar()
-        self.day_box = ttk.Combobox(top, textvariable=self.day_var, state='readonly', width=6)
-        self.day_box.pack(side='left', padx=(2, 0))
-        self.day_box.bind('<<ComboboxSelected>>', lambda e: (self.bout_mode.set('day'), self.refresh()))
-        ttk.Label(top, text=' の取組(下ほど後半、最後が結びの一番)').pack(side='left')
-        ttk.Radiobutton(top, text='力士別', value='rikishi', variable=self.bout_mode,
-                        command=self.refresh).pack(side='left', padx=(24, 0))
-        self.rik_var = tk.StringVar()
-        self.rik_box = ttk.Combobox(top, textvariable=self.rik_var, state='readonly', width=20, height=30)
-        self.rik_box.pack(side='left', padx=(2, 0))
-        self.rik_box.bind('<<ComboboxSelected>>', self.select_rikishi_bouts)
-        ttk.Label(top, text=' の15日間').pack(side='left')
-        self.bouts_day_frame, self.t_bouts = self.tree(f, [
-            ('er', '東', 100, 'w'), ('en', '', 100, 'w'), ('ew', '成績', 70, 'center'), ('em', '', 30, 'center'),
-            ('k', '決まり手', 110, 'center'), ('wm', '', 30, 'center'), ('ww', '成績', 70, 'center'),
-            ('wn', '', 100, 'w'), ('wr', '西', 100, 'w'),
-        ], self.bout_to_rikishi)
-        self.bouts_rik_frame, self.t_rik_bouts = self.tree(f, BOUT_COLS, self.open_selected)
-        self.nb.add(f, text='取組結果')
-
-        f, self.t_juryo = self.tree(self.nb, banzuke_cols, self.open_selected)
-        self.nb.add(f, text='十両')
-
-        f = ttk.Frame(self.nb)
-        self.news = tk.Text(f, font=(FONT[0], 11), wrap='word', state='disabled', padx=10, pady=8)
-        self.news.pack(fill='both', expand=True)
-        self.nb.add(f, text='ニュース')
-
-        rec = ttk.Notebook(self.nb)
-        rec.bind('<<NotebookTabChanged>>', lambda e: self.refresh())
-        self.nb.add(rec, text='記録')
-        self.rec_nb = rec
-        f, self.t_yusho = self.tree(rec, [
-            ('b', '場所', 150, 'w'), ('name', '優勝', 100, 'w'), ('rank', '番付', 90, 'w'),
-            ('rec', '成績', 80, 'center'), ('n', '回数', 44, 'e'), ('po', '決定戦', 200, 'w'),
-            ('s1', '殊勲賞', 150, 'w'), ('s2', '敢闘賞', 150, 'w'), ('s3', '技能賞', 100, 'w'),
-        ], self.open_champion)
-        rec.add(f, text='歴代優勝')
-        f, self.t_yokozuna = self.tree(rec, [
-            ('n', '代', 44, 'e'), ('name', '四股名', 100, 'w'), ('from', '出身', 90, 'w'),
-            ('promo', '昇進場所', 200, 'w'), ('p2', '2場所前', 110, 'w'), ('p1', '直前場所', 110, 'w'), ('age', '昇進年齢', 64, 'e'),
-            ('nb', '在位', 50, 'e'), ('rec', '横綱での成績', 130, 'center'), ('pct', '勝率', 60, 'e'), ('yy', '横綱で優勝', 74, 'e'),
-            ('yusho', '通算優勝', 64, 'e'), ('end', '引退', 150, 'w'),
-        ], self.open_selected)
-        rec.add(f, text='歴代横綱')
-        f, self.t_ozeki = self.tree(rec, [
-            ('n', '代', 44, 'e'), ('name', '四股名', 100, 'w'), ('from', '出身', 90, 'w'),
-            ('promo', '昇進場所', 200, 'w'), ('p3', '3場所前', 150, 'w'), ('p2', '2場所前', 150, 'w'),
-            ('p1', '直前場所', 150, 'w'), ('sum', '3場所計', 60, 'e'),
-            ('age', '昇進年齢', 64, 'e'), ('nb', '大関在位', 64, 'e'), ('best', '最高位', 80, 'w'),
-            ('end', '引退', 150, 'w'),
-        ], self.open_ozeki)
-        rec.add(f, text='歴代大関')
-        f, self.t_annual = self.tree(rec, [
-            ('y', '年', 70, 'w'), ('name', '年間最多勝', 160, 'w'), ('rec', '成績', 110, 'center'),
-            ('second', '次点', 260, 'w'),
-        ], self.open_annual)
-        rec.add(f, text='年間最多勝')
-        f = ttk.Frame(rec)
-        top = ttk.Frame(f, padding=4)
-        top.pack(fill='x')
-        self.rank_var = tk.StringVar(value='優勝回数')
-        box = ttk.Combobox(top, textvariable=self.rank_var, values=list(RANKINGS), state='readonly', width=16)
-        box.pack(side='left')
-        box.bind('<<ComboboxSelected>>', lambda e: self.refresh())
-        tf, self.t_ranking = self.tree(f, [
-            ('n', '順位', 50, 'e'), ('name', '四股名', 110, 'w'), ('v', '記録', 70, 'e'),
-            ('best', '最高位', 100, 'w'), ('state', '現在', 110, 'w'),
-        ], self.open_selected)
-        tf.pack(fill='both', expand=True)
-        rec.add(f, text='ランキング')
-        f = ttk.Frame(rec)
-        top = ttk.Frame(f, padding=4)
-        top.pack(fill='x')
-        self.past_var = tk.StringVar()
-        self.past_box = ttk.Combobox(top, textvariable=self.past_var, state='readonly', width=24)
-        self.past_box.pack(side='left')
-        self.past_box.bind('<<ComboboxSelected>>', lambda e: self.refresh())
-        tf, self.t_past = self.tree(f, [
-            ('rank', '番付', 110, 'w'), ('name', '四股名', 110, 'w'), ('rec', '成績', 90, 'center'),
-            ('stars', '星取表', 270, 'w'), ('note', '備考', 220, 'w'),
-        ], self.open_selected)
-        tf.pack(fill='both', expand=True)
-        rec.add(f, text='過去の番付')
-
-        f = ttk.Frame(self.nb)
-        top = ttk.Frame(f, padding=4)
-        top.pack(fill='x')
-        ttk.Label(top, text='四股名で絞り込み: ').pack(side='left')
-        self.filter_var = tk.StringVar()
-        self.filter_var.trace_add('write', lambda *a: self.refresh())
-        ttk.Entry(top, textvariable=self.filter_var, width=16).pack(side='left')
-        self.retired_var = tk.BooleanVar(value=False)
-        ttk.Checkbutton(top, text='引退力士も表示', variable=self.retired_var,
-                        command=self.refresh).pack(side='left', padx=12)
-        ttk.Label(top, text='(行をダブルクリックで詳細・編集)').pack(side='left')
-        tf, self.t_meikan = self.tree(f, [
-            ('name', '四股名', 110, 'w'), ('state', '現在', 110, 'w'), ('best', '最高位', 100, 'w'),
-            ('age', '年齢', 44, 'e'), ('from', '出身', 100, 'w'), ('style', '型', 44, 'center'),
-            ('nb', '幕内場所', 70, 'e'), ('w', '幕内勝', 60, 'e'), ('l', '幕内敗', 60, 'e'),
-            ('yusho', '優勝', 44, 'e'), ('sansho', '三賞', 44, 'e'), ('kin', '金星', 44, 'e'),
-        ], self.open_selected)
-        tf.pack(fill='both', expand=True)
-        self.nb.add(f, text='力士名鑑')
+    def choose_years(self):
+        years = ChoicePage(self, '何年進めますか?', '昇進は目安どおり自動で決まります。',
+                           [(f'{n}年', n) for n in (3, 5, 10, 20, 50, 100)]).result
+        if years:
+            self.run_basho(years * 6)
 
     # ------------------------------------------------------------ 表示更新
 
     def current_row(self, r, top):
         tags = ('kyujo',) if r.kyujo else ('lead',) if r.division == '幕内' and r.wins == top and self.world.day else ()
         return (str(r.id), (
-            r.label() + (' (カド番)' if r.kadoban else ''), r.shikona, r.wins, r.losses, r.absences or '',
+            r.label() + ((' カド' if MOBILE else ' (カド番)') if r.kadoban else ''), r.shikona, r.wins, r.losses, r.absences or '',
             r.stars, r.style, int(r.age), round(engine.overall(r)), cond_text(r), injury_text(r),
             r.shusshin, r.yusho or '',
         ), tags)
@@ -448,8 +513,9 @@ class App(tk.Tk):
         if not sel or sel[0].count('-') < 2:
             return
         east, west = sel[0].split('-')[1:]
-        col = tree.identify_column(tree.winfo_pointerx() - tree.winfo_rootx())
-        self.rik_id = int(west if col in ('#6', '#7', '#8', '#9') else east)
+        x = tree.tap_x if MOBILE else tree.winfo_pointerx() - tree.winfo_rootx()
+        col = tree.column(tree.identify_column(x), 'id')
+        self.rik_id = int(west if col in ('wm', 'ww', 'wn', 'wr') else east)
         self.bout_mode.set('rikishi')
         self.refresh()
 
@@ -622,7 +688,7 @@ class App(tk.Tk):
             os.replace(AUTOSAVE + '.tmp', AUTOSAVE)
             self.autosaved = self.world.basho_index
         except OSError as e:
-            messagebox.showerror('自動保存失敗', f'自動保存できませんでした。\n{e}', parent=self)
+            show_message(self, '自動保存失敗', f'自動保存できませんでした。\n{e}', error=True)
 
     def resume_autosave(self):
         """起動時、自動保存があればそこから再開するか尋ねる"""
@@ -633,9 +699,9 @@ class App(tk.Tk):
         except Exception:
             return
         when = datetime.fromtimestamp(os.path.getmtime(AUTOSAVE))
-        if messagebox.askyesno('自動保存から再開', f'{world.basho_name()} 終了時点の自動保存があります'
-                               f'({when:%m/%d %H:%M}保存)。\n\n続きから遊びますか?\n'
-                               '(「いいえ」で新しい世界を始めます)', parent=self):
+        if ask_yes_no(self, '自動保存から再開', f'{world.basho_name()} 終了時点の自動保存があります'
+                      f'({when:%m/%d %H:%M}保存)。\n\n続きから遊びますか?\n'
+                      '(「いいえ」で新しい世界を始めます)'):
             self.world, self.autosaved = world, world.basho_index
 
     def step_day(self):
@@ -658,7 +724,7 @@ class App(tk.Tk):
                + ('→ 目安を満たしています' if recommended else '→ 目安にわずかに届きません')
                + f'\n\n{kind}に昇進させますか?')
         title = '横綱審議委員会' if kind == '横綱' else '大関昇進の諮問'
-        return messagebox.askyesno(title, msg, parent=self, default='yes' if recommended else 'no')
+        return ask_yes_no(self, title, msg, 'yes' if recommended else 'no')
 
     def run_years(self):
         try:
@@ -696,7 +762,7 @@ class App(tk.Tk):
     def add_rikishi(self):
         w = self.world
         if w.day != 0 or w.finished:
-            messagebox.showinfo('力士を追加', '力士の追加は場所前(番付発表後、初日の前)にだけ行えます。', parent=self)
+            show_message(self, '力士を追加', '力士の追加は場所前(番付発表後、初日の前)にだけ行えます。')
             return
         r = engine.gen_rikishi(w, 22.0)
         last = w.active('十両')[-1]
@@ -710,8 +776,8 @@ class App(tk.Tk):
     # ------------------------------------------------------------ ファイル
 
     def confirm_discard(self):
-        return not self.dirty or messagebox.askokcancel(
-            '確認', '保存していない変更があります。破棄してよろしいですか?', parent=self)
+        return not self.dirty or ask_ok(
+            self, '確認', '保存していない変更があります。破棄してよろしいですか?')
 
     def new_world(self):
         if self.confirm_discard():
@@ -722,13 +788,23 @@ class App(tk.Tk):
     def open_file(self):
         if not self.confirm_discard():
             return
-        path = filedialog.askopenfilename(parent=self, filetypes=[('セーブデータ', '*.json')])
+        if MOBILE:  # 端末のファイル選択は使いづらいので、save フォルダの中から選ぶ
+            folder = os.path.dirname(AUTOSAVE)
+            names = sorted((n for n in os.listdir(folder) if n.endswith('.json')),
+                           key=lambda n: -os.path.getmtime(os.path.join(folder, n))) if os.path.isdir(folder) else []
+            if not names:
+                show_message(self, 'セーブデータを開く', 'セーブデータがまだありません。')
+                return
+            name = PickPage(self, 'セーブデータを開く', names).result
+            path = os.path.join(folder, name) if name else ''
+        else:
+            path = filedialog.askopenfilename(parent=self, filetypes=[('セーブデータ', '*.json')])
         if not path:
             return
         try:
             self.world = World.load(path)
         except Exception as e:
-            messagebox.showerror('読み込み失敗', f'セーブデータを読み込めませんでした。\n{e}', parent=self)
+            show_message(self, '読み込み失敗', f'セーブデータを読み込めませんでした。\n{e}', error=True)
             return
         self.path, self.dirty = path, False
         self.autosaved = self.world.basho_index if self.world.finished else None
@@ -738,63 +814,87 @@ class App(tk.Tk):
     def save_file(self, ask=False):
         path = self.path
         if ask or not path:
-            path = filedialog.asksaveasfilename(
-                parent=self, defaultextension='.json', filetypes=[('セーブデータ', '*.json')],
-                initialfile=f'sumo_save_{datetime.now():%Y%m%d%H%M%S}.json')
+            name = f'sumo_save_{datetime.now():%Y%m%d%H%M%S}.json'
+            if MOBILE:
+                path = os.path.join(os.path.dirname(AUTOSAVE), name)
+            else:
+                path = filedialog.asksaveasfilename(
+                    parent=self, defaultextension='.json', filetypes=[('セーブデータ', '*.json')], initialfile=name)
             if not path:
                 return
         try:
+            os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
             self.world.save(path)
         except OSError as e:
-            messagebox.showerror('保存失敗', f'保存できませんでした。\n{e}', parent=self)
+            show_message(self, '保存失敗', f'保存できませんでした。\n{e}', error=True)
             return
         self.path, self.dirty = path, False
         self.refresh()
+        if MOBILE:  # ウィンドウの題名が見えないので、保存できたことを知らせる
+            show_message(self, '保存しました', f'save フォルダの {os.path.basename(path)} に保存しました。')
 
     def on_close(self):
         if not self.busy and self.confirm_discard():
             self.destroy()
 
 
-class DetailWindow(tk.Toplevel):
+class DetailWindow(Window):
     def __init__(self, app, r):
         super().__init__(app)
         self.app, self.r = app, r
         self.geometry(f'{int(1040 * app.scale)}x{int(800 * app.scale)}')
         self.head = tk.StringVar()
-        ttk.Label(self, textvariable=self.head, font=(FONT[0], 12), padding=8, justify='left').pack(anchor='w')
+        label = ttk.Label(self, textvariable=self.head, font=(FONT[0], 10 if MOBILE else 12), padding=8, justify='left')
+        label.pack(anchor='w', fill='x')
         body = ttk.Frame(self)
         body.pack(fill='both', expand=True, padx=8, pady=(0, 8))
-        left = ttk.Frame(body)
-        left.pack(side='left', fill='y')
+        nb = ttk.Notebook(body)
+        if MOBILE:  # 横に並べる幅がないので、能力はタブにする
+            wrap_label(label)
+            left = ttk.Frame(nb, padding=4)
+            nb.pack(fill='both', expand=True)
+        else:
+            left = ttk.Frame(body)
+            left.pack(side='left', fill='y')
+            nb.pack(side='left', fill='both', expand=True, padx=(8, 0))
         f, self.t_abil = app.tree(left, [('k', '能力', 80, 'w'), ('cur', '現在', 50, 'e'), ('pot', '素質', 50, 'e')])
         f.pack(fill='both', expand=True)
         ttk.Button(left, text='編集…', command=self.edit).pack(fill='x', pady=(6, 0))
-        nb = ttk.Notebook(body)
-        nb.pack(side='left', fill='both', expand=True, padx=(8, 0))
         right = ttk.Frame(nb, padding=4)
         nb.add(right, text='場所別成績')
         f, self.t_career = app.tree(right, [
             ('b', '場所', 180, 'w'), ('rank', '番付', 100, 'w'), ('rec', '成績', 90, 'center'),
             ('stars', '星取表', 270, 'w'), ('note', '備考', 150, 'w'),
-        ])
+        ], mobile=M_CAREER)
         f.pack(fill='both', expand=True)
         self.t_career.bind('<<TreeviewSelect>>', lambda e: self.show_bouts())
         self.bouts_head = tk.StringVar()
         ttk.Label(right, textvariable=self.bouts_head, padding=(0, 6, 0, 2)).pack(anchor='w')
-        f, self.t_bouts = app.tree(right, BOUT_COLS, app.open_selected)
-        self.t_bouts.configure(height=15)
-        f.pack(fill='x')
+        f, self.t_bouts = app.tree(right, BOUT_COLS, app.open_selected, M_RIK_BOUTS)
+        self.pack_lower(f, self.t_career, self.t_bouts, 15)
         self._build_h2h(nb)
+        if MOBILE:
+            nb.add(left, text='能力')
         self.show()
+
+    @staticmethod
+    def pack_lower(frame, upper, lower, height):
+        """下の表を置く。PC では height 行ぶん、スマホでは上の表と高さを分け合う"""
+        if MOBILE:
+            upper.configure(height=1)
+            lower.configure(height=1)
+            frame.pack(fill='both', expand=True)
+        else:
+            lower.configure(height=height)
+            frame.pack(fill='x')
 
     def _build_h2h(self, nb):
         app = self.app
         page = ttk.Frame(nb, padding=4)
         nb.add(page, text='対戦成績')
         self.h2h_head = tk.StringVar()
-        ttk.Label(page, textvariable=self.h2h_head, padding=(0, 2, 0, 4)).pack(anchor='w')
-        f, self.t_h2h = app.tree(page, H2H_COLS, app.open_selected)
+        wrap_label(ttk.Label(page, textvariable=self.h2h_head, padding=(0, 2, 0, 4))).pack(anchor='w', fill='x')
+        f, self.t_h2h = app.tree(page, H2H_COLS, app.open_selected, M_H2H, select_first=True)
         f.pack(fill='both', expand=True)
         for cid, *_ in H2H_COLS:
             self.t_h2h.heading(cid, command=lambda c=cid: self.sort_h2h(c))
@@ -803,8 +903,7 @@ class DetailWindow(tk.Toplevel):
         self.h2h_bouts_head = tk.StringVar()
         ttk.Label(page, textvariable=self.h2h_bouts_head, padding=(0, 6, 0, 2)).pack(anchor='w')
         f, self.t_h2h_bouts = app.tree(page, H2H_BOUT_COLS)
-        self.t_h2h_bouts.configure(height=10)
-        f.pack(fill='x')
+        self.pack_lower(f, self.t_h2h, self.t_h2h_bouts, 10)
 
     def show(self):
         r, w = self.r, self.app.world
@@ -821,7 +920,8 @@ class DetailWindow(tk.Toplevel):
         rows = [(str(i), (w.basho_name(e['b']), e['label'], record_text(e['w'], e['l'], e['a']), e['stars'],
                           entry_note(w, e)), ('lead',) if e['yusho'] else ()) for i, e in enumerate(r.career)]
         if r.active and w.day and not w.finished:  # 場所中なら今場所も載せる
-            rows.append(('now', (w.basho_name() + '(場所中)', r.label(), r.record(), r.stars, ''), ()))
+            rows.append(('now', (w.basho_name() + ('' if MOBILE else '(場所中)'), r.label(), r.record(), r.stars,
+                                 '場所中' if MOBILE else ''), ()))
         App.fill(self.t_career, rows[::-1])
         if rows:  # 最新の場所の取組を表示しておく
             self.t_career.selection_set(rows[-1][0])
@@ -861,7 +961,8 @@ class DetailWindow(tk.Toplevel):
             self.t_h2h.heading(cid, text=title + (('▼' if desc else '▲') if cid == col else ''))
         wins, losses = (sum(h[k] for h in self.h2h.values()) for k in 'wl')
         self.h2h_head.set(f'対戦相手 {len(items)}人  {wins}勝{losses}敗(十両を含み、不戦は除く)'
-                          '  見出しのクリックで並べ替え、行をダブルクリックで相手の詳細')
+                          + ('  見出しで並べ替え、選んだ行をもう一度タップで相手の詳細' if MOBILE else
+                               '  見出しのクリックで並べ替え、行をダブルクリックで相手の詳細'))
         if sel and self.t_h2h.exists(sel[0]):
             self.t_h2h.selection_set(sel[0])
             self.t_h2h.see(sel[0])
@@ -905,7 +1006,7 @@ class DetailWindow(tk.Toplevel):
             self.bouts_head.set(f'{name} の取組: 記録がありません(取組の記録を始める前の場所です)')
             App.fill(self.t_bouts, [])
         else:
-            self.bouts_head.set(f'{name} の取組(行をダブルクリックで相手の詳細)')
+            self.bouts_head.set(f'{name} の取組(行を{OPEN}で相手の詳細)')
             App.fill(self.t_bouts, rows)
 
     def edit(self):
@@ -914,7 +1015,7 @@ class DetailWindow(tk.Toplevel):
             self.app.changed()
 
 
-class EditDialog(tk.Toplevel):
+class EditDialog(Window):
     """力士の編集。OK で力士オブジェクトを書き換え、self.ok が True になる。"""
 
     def __init__(self, parent, r, title):
@@ -935,20 +1036,26 @@ class EditDialog(tk.Toplevel):
         row = len(fields)
         ttk.Label(frm, text='型').grid(row=row, column=0, sticky='w', pady=2)
         self.vars['style'] = tk.StringVar(value=r.style)
-        ttk.Combobox(frm, textvariable=self.vars['style'], values=STYLES, state='readonly',
+        Combo(frm, textvariable=self.vars['style'], values=STYLES, state='readonly',
                      width=11).grid(row=row, column=1, sticky='w', padx=6)
-        ttk.Label(frm, text='能力 (1〜100)').grid(row=0, column=2, padx=(24, 6))
-        ttk.Label(frm, text='現在').grid(row=0, column=3)
-        ttk.Label(frm, text='素質').grid(row=0, column=4)
-        for i, k in enumerate(ABILS, start=1):
-            ttk.Label(frm, text=ABIL_JP[k]).grid(row=i, column=2, sticky='w', padx=(24, 6))
+        # 能力は、PC では右側に、スマホでは基本情報の下に並べる
+        top, left = (row + 2, 0) if MOBILE else (0, 2)
+        pad = 0 if MOBILE else 24
+        ttk.Label(frm, text='能力 (1〜100)').grid(row=top, column=left, sticky='w' if MOBILE else '', padx=(pad, 6),
+                                               pady=(10 if MOBILE else 0, 0))
+        ttk.Label(frm, text='現在').grid(row=top, column=left + 1)
+        ttk.Label(frm, text='素質').grid(row=top, column=left + 2)
+        for i, k in enumerate(ABILS, start=top + 1):
+            ttk.Label(frm, text=ABIL_JP[k]).grid(row=i, column=left, sticky='w', padx=(pad, 6))
             for col, src in ((3, r.cur), (4, r.pot)):
                 v = self.vars[f'{col}{k}'] = tk.StringVar(value=str(round(src[k])))
-                ttk.Spinbox(frm, from_=1, to=100, textvariable=v, width=5).grid(row=i, column=col, padx=3)
+                ttk.Spinbox(frm, from_=1, to=100, textvariable=v, width=5).grid(
+                    row=i, column=left + col - 2, padx=3, pady=1 if MOBILE else 0)
         ttk.Label(frm, text='※「現在」は場所ごとに「素質」へ向かって成長し、\n   全盛期の2年後から衰えます。',
-                  foreground='#555555').grid(row=row, column=2, columnspan=3, sticky='w', padx=(24, 0))
+                  foreground='#555555').grid(row=top + len(ABILS) + 1 if MOBILE else row, column=left, columnspan=3,
+                                             sticky='w', padx=(pad, 0))
         btns = ttk.Frame(frm)
-        btns.grid(row=row + 1, column=0, columnspan=5, sticky='e', pady=(12, 0))
+        btns.grid(row=top + len(ABILS) + 2 if MOBILE else row + 1, column=0, columnspan=5, sticky='e', pady=(12, 0))
         ttk.Button(btns, text='OK', command=self.apply).pack(side='left', padx=4)
         ttk.Button(btns, text='キャンセル', command=self.destroy).pack(side='left')
         self.bind('<Return>', lambda e: self.apply())
@@ -980,7 +1087,7 @@ class EditDialog(tk.Toplevel):
                     if not 1 <= abil[key] <= 100:
                         raise ValueError('能力は 1〜100 の範囲で入力してください')
         except ValueError as e:
-            messagebox.showerror('入力エラー', str(e), parent=self)
+            show_message(self, '入力エラー', str(e), error=True)
             return
         r = self.r
         r.shikona, r.shusshin, r.style = v['shikona'], v['shusshin'], v['style']
