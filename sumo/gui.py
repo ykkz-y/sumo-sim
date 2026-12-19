@@ -109,6 +109,18 @@ def bout_rows(world, stars, log, basho=None):
     return rows
 
 
+# 力士ごとの対戦成績の表の列と、その相手との取組の表の列
+H2H_COLS = [
+    ('name', '相手', 110, 'w'), ('rank', '番付', 110, 'w'), ('best', '最高位', 100, 'w'),
+    ('n', '対戦', 50, 'e'), ('w', '勝', 44, 'e'), ('l', '敗', 44, 'e'), ('rate', '勝率', 60, 'e'),
+    ('fusen', '不戦', 90, 'center'), ('last', '直近の対戦', 180, 'w'),
+]
+H2H_BOUT_COLS = [
+    ('b', '場所', 180, 'w'), ('d', '日', 70, 'w'), ('m', '', 30, 'center'), ('k', '決まり手', 110, 'center'),
+    ('mine', '自分の番付', 100, 'w'), ('opp', '相手の番付', 100, 'w'),
+]
+
+
 def choose_font(root):
     """使える日本語フォントを探して FONT に設定する"""
     global FONT
@@ -817,7 +829,7 @@ class DetailWindow(tk.Toplevel):
     def __init__(self, app, r):
         super().__init__(app)
         self.app, self.r = app, r
-        self.geometry(f'{int(900 * app.scale)}x{int(800 * app.scale)}')
+        self.geometry(f'{int(1040 * app.scale)}x{int(800 * app.scale)}')
         self.head = tk.StringVar()
         ttk.Label(self, textvariable=self.head, font=(FONT[0], 12), padding=8, justify='left').pack(anchor='w')
         body = ttk.Frame(self)
@@ -827,11 +839,13 @@ class DetailWindow(tk.Toplevel):
         f, self.t_abil = app.tree(left, [('k', '能力', 80, 'w'), ('cur', '現在', 50, 'e'), ('pot', '素質', 50, 'e')])
         f.pack(fill='both', expand=True)
         ttk.Button(left, text='編集…', command=self.edit).pack(fill='x', pady=(6, 0))
-        right = ttk.Frame(body)
-        right.pack(side='left', fill='both', expand=True, padx=(8, 0))
+        nb = ttk.Notebook(body)
+        nb.pack(side='left', fill='both', expand=True, padx=(8, 0))
+        right = ttk.Frame(nb, padding=4)
+        nb.add(right, text='場所別成績')
         f, self.t_career = app.tree(right, [
-            ('b', '場所', 150, 'w'), ('rank', '番付', 100, 'w'), ('rec', '成績', 90, 'center'),
-            ('stars', '星取表', 200, 'w'), ('note', '備考', 150, 'w'),
+            ('b', '場所', 180, 'w'), ('rank', '番付', 100, 'w'), ('rec', '成績', 90, 'center'),
+            ('stars', '星取表', 270, 'w'), ('note', '備考', 150, 'w'),
         ])
         f.pack(fill='both', expand=True)
         self.t_career.bind('<<TreeviewSelect>>', lambda e: self.show_bouts())
@@ -840,7 +854,26 @@ class DetailWindow(tk.Toplevel):
         f, self.t_bouts = app.tree(right, BOUT_COLS, app.open_selected)
         self.t_bouts.configure(height=15)
         f.pack(fill='x')
+        self._build_h2h(nb)
         self.show()
+
+    def _build_h2h(self, nb):
+        app = self.app
+        page = ttk.Frame(nb, padding=4)
+        nb.add(page, text='対戦成績')
+        self.h2h_head = tk.StringVar()
+        ttk.Label(page, textvariable=self.h2h_head, padding=(0, 2, 0, 4)).pack(anchor='w')
+        f, self.t_h2h = app.tree(page, H2H_COLS, app.open_selected)
+        f.pack(fill='both', expand=True)
+        for cid, *_ in H2H_COLS:
+            self.t_h2h.heading(cid, command=lambda c=cid: self.sort_h2h(c))
+        self.t_h2h.bind('<<TreeviewSelect>>', lambda e: self.show_h2h_bouts())
+        self.h2h_sort = ('n', True)  # 並べ替えの列と、降順か
+        self.h2h_bouts_head = tk.StringVar()
+        ttk.Label(page, textvariable=self.h2h_bouts_head, padding=(0, 6, 0, 2)).pack(anchor='w')
+        f, self.t_h2h_bouts = app.tree(page, H2H_BOUT_COLS)
+        self.t_h2h_bouts.configure(height=10)
+        f.pack(fill='x')
 
     def show(self):
         r, w = self.r, self.app.world
@@ -865,6 +898,66 @@ class DetailWindow(tk.Toplevel):
         if rows:  # 最新の場所の取組を表示しておく
             self.t_career.selection_set(rows[-1][0])
         self.show_bouts()
+        self.h2h = engine.head_to_heads(w, r)
+        self.show_h2h()
+
+    def sort_h2h(self, col):
+        """見出しのクリックで並べ替える。同じ列をもう一度押すと逆順"""
+        cur, desc = self.h2h_sort
+        self.h2h_sort = (col, not desc if col == cur else col not in ('name', 'rank', 'best'))
+        self.show_h2h()
+
+    def show_h2h(self):
+        """力士ごとの対戦成績の表。選択中の相手は並べ替えても保つ"""
+        w = self.app.world
+        sel = self.t_h2h.selection()
+        items = []
+        for oid, h in self.h2h.items():
+            o, n = w.rikishi[oid], h['w'] + h['l']
+            rate = h['w'] / n if n else -1
+            last = h['bouts'][-1] if h['bouts'] else (-1, 0, '', '')
+            fusen = ' '.join(f'{c}{t}' for c, t in ((h['fw'], '勝'), (h['fl'], '敗')) if c)
+            banzuke = (not o.active, o.key() if o.active else tuple(o.best_key))  # 現役が先、引退は最高位順
+            keys = {'name': o.shikona, 'rank': banzuke, 'best': tuple(o.best_key), 'n': n, 'w': h['w'],
+                    'l': h['l'], 'rate': (rate, n), 'fusen': h['fw'] + h['fl'], 'last': last[:2]}
+            row = (str(oid), (o.shikona, self.app.state_text(o), o.best_label, n, h['w'], h['l'],
+                              f'{rate:.0%}' if n else '', fusen,
+                              f'{w.basho_name(last[0])} {last[2]}' if h['bouts'] else ''),
+                   () if o.active else ('kyujo',))
+            items.append((keys, banzuke, row))
+        col, desc = self.h2h_sort
+        items.sort(key=lambda x: x[1])
+        items.sort(key=lambda x: x[0][col], reverse=desc)  # 同じ値なら番付順のまま
+        App.fill(self.t_h2h, [row for _, _, row in items])
+        for cid, title, *_ in H2H_COLS:
+            self.t_h2h.heading(cid, text=title + (('▼' if desc else '▲') if cid == col else ''))
+        wins, losses = (sum(h[k] for h in self.h2h.values()) for k in 'wl')
+        self.h2h_head.set(f'対戦相手 {len(items)}人  {wins}勝{losses}敗(十両を含み、不戦は除く)'
+                          '  見出しのクリックで並べ替え、行をダブルクリックで相手の詳細')
+        if sel and self.t_h2h.exists(sel[0]):
+            self.t_h2h.selection_set(sel[0])
+            self.t_h2h.see(sel[0])
+        elif items:
+            self.t_h2h.selection_set(items[0][2][0])
+        self.show_h2h_bouts()
+
+    def show_h2h_bouts(self):
+        """選んだ相手との取組を新しい順に下の表に出す"""
+        r, w = self.r, self.app.world
+        sel = self.t_h2h.selection()
+        if not sel:
+            self.h2h_bouts_head.set('相手を選ぶと、その相手との取組を表示します')
+            App.fill(self.t_h2h_bouts, [])
+            return
+        o, h = w.rikishi[int(sel[0])], self.h2h[int(sel[0])]
+        labels = [{e['b']: e['label'] for e in x.career} for x in (r, o)]
+        rows = [(str(i), (w.basho_name(b), f'{d}日目', mark, kim,
+                          *(ls.get(b, x.label()) for ls, x in zip(labels, (r, o)))), ())
+                for i, (b, d, mark, kim) in enumerate(h['bouts'])]
+        App.fill(self.t_h2h_bouts, rows[::-1])
+        missing = h['w'] + h['l'] - sum(b[2] in '○●' for b in h['bouts'])
+        self.h2h_bouts_head.set(f'{o.shikona} との取組  {h["w"]}勝{h["l"]}敗'
+                                + (f'(ほかに、取組の記録を始める前の対戦が{missing}番)' if missing else ''))
 
     def show_bouts(self):
         """経歴で選んだ場所の15日間の取組を下の表に出す"""

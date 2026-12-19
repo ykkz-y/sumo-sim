@@ -219,6 +219,9 @@ def affinity(seed, a, b):
     return v if a == lo else -v
 
 
+H2H_MARKS = {'○': 'w', '●': 'l', '□': 'fw', '■': 'fl'}
+
+
 def h2h_key(a, b):
     return f'{min(a, b)}-{max(a, b)}'
 
@@ -658,6 +661,34 @@ def bout_log(world, r):
         b = next((b for b in bouts if r.id in (b['a'], b['b'])), None)
         log.append([b['b'] if b['a'] == r.id else b['a'], b['k']] if b else None)
     return log
+
+
+def head_to_heads(world, r):
+    """r の相手ごとの対戦成績。相手id -> {'w': 勝, 'l': 敗, 'fw': 不戦勝, 'fl': 不戦敗, 'bouts': [...]}。
+    bouts は古い順の (場所番号, 日, 星, 決まり手)。勝敗に不戦は含めない。
+    world.h2h は引退した力士の分が消えるので、経歴の取組から数える。"""
+    logs = [(e['b'], e['stars'], e['bouts']) for e in r.career if 'bouts' in e]
+    if r.active and world.day and not world.finished:  # 場所中の分はまだ経歴に無い
+        logs.append((world.basho_index, r.stars, bout_log(world, r)))
+    res = {}
+
+    def rec(oid):
+        return res.setdefault(oid, {'w': 0, 'l': 0, 'fw': 0, 'fl': 0, 'bouts': []})
+
+    for basho, stars, log in logs:
+        for day, (mark, bout) in enumerate(zip(stars, log), 1):
+            if bout and mark in H2H_MARKS:
+                o = rec(bout[0])
+                o[H2H_MARKS[mark]] += 1
+                o['bouts'].append((basho, day, mark, bout[1]))
+    # 取組の記録を始める前の対戦は経歴に無いが、現役どうしなら world.h2h に通算の勝敗がある
+    sid = str(r.id)
+    for k, (lo_w, hi_w) in world.h2h.items():
+        a, b = k.split('-')
+        if sid in (a, b):
+            o = rec(int(b if a == sid else a))
+            o['w'], o['l'] = (lo_w, hi_w) if a == sid else (hi_w, lo_w)
+    return res
 
 
 def finish_basho(world):
