@@ -1,7 +1,7 @@
 """力士と世界(セーブデータ)のデータ構造"""
 import json
 import random
-from dataclasses import dataclass, field, fields, asdict
+from dataclasses import dataclass, field, fields
 
 from .data import BASHO
 
@@ -127,12 +127,13 @@ class World:
         return f'{self.start_year + idx // 6}年{month}月 {name}'
 
     def to_dict(self):
+        """保存用の辞書。経歴が長いと複製に時間がかかるので、中のリストや辞書は世界と共有する(書き換えないこと)"""
         return {
             'version': SAVE_VERSION, 'seed': self.seed, 'start_year': self.start_year,
             'basho_index': self.basho_index, 'day': self.day, 'finished': self.finished,
             'next_id': self.next_id, 'days': self.days, 'history': self.history, 'h2h': self.h2h,
             'news': self.news, 'used_names': sorted(self.used_names), 'heya': self.heya,
-            'rikishi': [asdict(r) for r in self.rikishi.values()],
+            'rikishi': [dict(vars(r)) for r in self.rikishi.values()],
         }
 
     @classmethod
@@ -162,7 +163,8 @@ class World:
 
     def save(self, path):
         with open(path, 'w', encoding='utf-8') as f:
-            json.dump(self.to_dict(), f, ensure_ascii=False)
+            # json.dump は少しずつ書き出すので遅い。文字列にまとめてから書く
+            f.write(json.dumps(self.to_dict(), ensure_ascii=False))
 
     @classmethod
     def load(cls, path):
