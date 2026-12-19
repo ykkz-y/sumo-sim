@@ -70,41 +70,65 @@ def overall(r):
 
 # ---------------------------------------------------------------- 力士生成
 
-ALL_NAMES = sorted({p + s for p in data.PREFIX for s in data.SUFFIX
-                    if len(p + s) <= 5 and p + s not in data.BLOCKED_NAMES})
+def join_name(p, s):
+    """四股名の部品をつなぐ。使えない組み合わせなら None (同じ字の重なり、「乃」「ノ」「の」の連続も除く)"""
+    name = p + s
+    if len(name) > 5 or name in data.BLOCKED_NAMES or set(p) & set(s) or (p[-1] == '乃' and s[0] in 'ノの'):
+        return None
+    return name
+
+
+ALL_NAMES = sorted({join_name(p, s) for p in data.PREFIX for s in data.SUFFIX} - {None})
 NAME_REUSE_POOL = 100  # 名前が尽きたら、引退から時間のたった順にこの数の中から引き継ぐ
+KAN_REUSE_POOL = 10    # 部屋の冠の名前を引き継ぐときの、同じ数
 
 
-def gen_name(world, kan=None):
-    """新しい四股名。部品の組み合わせ(約5400通り)が尽きたら、引退力士の四股名を引き継ぐ。
-    kan (部屋の冠) を渡すと、それを頭に付けた名前を優先する"""
-    rng = world.rng
-    if kan:
-        for _ in range(40):
-            name = kan + rng.choice(data.SUFFIX)
-            if name not in world.used_names and name not in data.BLOCKED_NAMES and len(name) <= 5:
-                world.used_names.add(name)
-                return name
-    for _ in range(200):
-        name = rng.choice(data.PREFIX) + rng.choice(data.SUFFIX)
-        if name not in world.used_names and name not in data.BLOCKED_NAMES and len(name) <= 5:
-            world.used_names.add(name)
-            return name
-    # 未使用の名前が少なくなったら、残りから直接選ぶ
-    free = [n for n in ALL_NAMES if n not in world.used_names]
-    if free:
-        name = rng.choice(free)
-        world.used_names.add(name)
-        return name
-    # すべて使い切ったら、現役が名乗っていない四股名を、最後の名乗り手の引退が古いものから引き継ぐ
-    # (現実の二代目・三代目のように)。横綱の四股名は止め名として引き継がない
+def reuse_name(world, names, pool):
+    """引退力士の四股名を引き継ぐ (現実の二代目・三代目のように)。引き継げる名前がなければ None。
+    names のうち現役が名乗っていないものを、最後の名乗り手の引退が古い順に pool 個まで絞って選ぶ。
+    横綱の四股名は止め名として引き継がない"""
     taken = {r.shikona for r in world.rikishi.values() if r.active or r.best_key[0] == 0}
     last = {}
     for r in world.rikishi.values():
         if not r.active:
             last[r.shikona] = max(last.get(r.shikona, -1), r.retired_at)
-    cands = sorted((n for n in ALL_NAMES if n not in taken), key=lambda n: (last.get(n, -1), n))
-    return rng.choice(cands[:NAME_REUSE_POOL])
+    cands = sorted((n for n in names if n not in taken), key=lambda n: (last.get(n, -1), n))
+    return world.rng.choice(cands[:pool]) if cands else None
+
+
+def gen_name(world, h=None):
+    """新しい四股名。h (所属する部屋) を渡すと部屋にちなんだ名前にする。
+
+    部屋ごとの割合 (h['rate']) で部屋の冠を付け、使い切ったら部屋の引退力士の名を襲名する。
+    冠を付けない力士は、よその部屋の冠を避け、一部は師匠の四股名の下の字をもらう。
+    """
+    rng = world.rng
+
+    def pick(names):
+        free = [n for n in names if n not in world.used_names]
+        if not free:
+            return None
+        name = rng.choice(free)
+        world.used_names.add(name)
+        return name
+
+    names = ALL_NAMES
+    if h is not None:
+        if rng.random() < h['rate']:
+            kan_names = [n for n in (join_name(h['kan'], s) for s in data.SUFFIX) if n]
+            own = {r.shikona for r in world.rikishi.values() if r.heya == h['id'] and not r.active}
+            name = pick(kan_names) or reuse_name(world, [n for n in kan_names if n in own], KAN_REUSE_POOL)
+            if name:
+                return name
+        others = tuple(x['kan'] for x in heya.open_heya(world) if x is not h)
+        names = [n for n in ALL_NAMES if not n.startswith(others)] or ALL_NAMES
+        tail = heya.master_tail(world, h)
+        if tail and rng.random() < heya.TAIL_RATE:
+            name = pick([n for n in (join_name(p, tail) for p in data.PREFIX) if n and not n.startswith(others)])
+            if name:
+                return name
+    # 部品の組み合わせが尽きたら、引退力士の四股名を引き継ぐ
+    return pick(names) or reuse_name(world, names, NAME_REUSE_POOL) or reuse_name(world, ALL_NAMES, NAME_REUSE_POOL)
 
 
 def rand_talent(rng):
@@ -120,14 +144,13 @@ def gen_rikishi(world, age, talent=None):
     rng = world.rng
     talent = rand_talent(rng) if talent is None else talent
     h = heya.pick_heya(world) if world.heya else -1
-    kan = world.heya[h]['kan'] if h >= 0 and rng.random() < heya.KANMURI_RATE else None
     style = rng.choices(['押し', '四つ', '技'], [45, 40, 15])[0]
     pot = {k: talent + STYLE_BIAS[style].get(k, 0) + rng.gauss(0, 4) for k in ABILS}
     pot['mental'] = rng.gauss(talent * 0.5 + 25, 10)
     pot = {k: clamp(to_abil(v), 1, 100) for k, v in pot.items()}
     weight = {'押し': rng.gauss(168, 14), '四つ': rng.gauss(162, 12), '技': rng.gauss(132, 11)}[style]
     r = Rikishi(
-        id=world.next_id, shikona=gen_name(world, kan), heya=h,
+        id=world.next_id, shikona=gen_name(world, world.heya[h] if h >= 0 else None), heya=h,
         shusshin=rng.choices([s for s, _ in data.SHUSSHIN], [w for _, w in data.SHUSSHIN])[0],
         age=age, height=int(clamp(rng.gauss(184, 6), 168, 204)), weight=int(clamp(weight, 100, 230)),
         style=style, cur=dict(pot), pot=pot, peak_age=rng.uniform(26, 30.5), debut=world.basho_index,

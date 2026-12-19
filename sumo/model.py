@@ -153,8 +153,9 @@ class World:
         for r in w.rikishi.values():
             r.recompute_best()
         w.heya = d.get('heya', [])
+        from . import heya
+        heya.fill_rates(w)
         if not w.heya:  # 部屋制度を入れる前のデータは、部屋を作って割り振る
-            from . import heya
             heya.create_initial(w)
             heya.assign_all(w)
         return w

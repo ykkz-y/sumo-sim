@@ -906,7 +906,7 @@ class HeyaWindow(tk.Toplevel):
             founded += f'({w.heya[h["parent"]]["name"]}部屋から独立)'
         children = [x['name'] for x in w.heya if x['parent'] == h['id']]
         state = '存続' if heya.is_open(h) else f'{w.basho_name(h["closed"])}に閉鎖'
-        text = (f'{h["name"]}部屋  冠「{h["kan"]}」  {founded}  {state}'
+        text = (f'{h["name"]}部屋  冠「{h["kan"]}」({heya.rate_text(h)}が名乗る)  {founded}  {state}'
                 + (f'\n独立した部屋: {"、".join(children)}' if children else ''))
         ttk.Label(self, text=text, font=(FONT[0], 12), padding=8, justify='left').pack(anchor='w')
         f, t = app.tree(self, [('n', '代', 40, 'e'), ('name', '師匠', 200, 'w'), ('from', '就任', 200, 'w'),

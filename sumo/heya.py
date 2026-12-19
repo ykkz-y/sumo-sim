@@ -1,7 +1,7 @@
 """部屋: 所属の割り振り、師匠の継承、独立による創設、閉鎖
 
 部屋の記録 (world.heya の各要素):
-  id, name(部屋名), kan(四股名の冠), founded(創設した場所。-1 = 開始時から), closed(閉鎖した場所。-1 = 存続),
+  id, name(部屋名), kan(四股名の冠), rate(冠を付ける割合), founded(創設した場所。-1 = 開始時から), closed(閉鎖した場所。-1 = 存続),
   parent(独立元の部屋id。-1 = なし), masters(歴代師匠 [{'id': 力士id(-1 = 記録なし), 'from': 就任した場所}]),
   age(今の師匠の年齢), heir(継承が決まっている力士id。-1 = なし)
 """
@@ -10,7 +10,8 @@ from . import data
 HEYA_COUNT = 28          # 開始時の部屋の数
 HEYA_MAX = 36            # これを超えていると独立しにくく、閉鎖しやすい
 HEYA_MIN = 20            # これを下回っていると独立しやすい
-KANMURI_RATE = 0.5       # 新十両が部屋の冠を付けた四股名になる割合
+KANMURI_RATES = [0.9, 0.9, 0.5, 0.5, 0.2]  # 新十両が部屋の冠を付ける割合。部屋ごとにこの中から決まる
+TAIL_RATE = 0.5          # 冠を付けない力士が、師匠の四股名の下の字をもらう割合
 MASTER_RETIRE = 65       # 師匠の定年
 HEIR_AGE = 55            # 弟子が引退したとき、師匠がこの年齢以上なら後継者になる
 FOUND_P = {0: 0.6, 1: 0.4, 2: 0.1, 3: 0.08}  # 最高位(横綱・大関・関脇・小結)ごとの独立する確率
@@ -35,8 +36,41 @@ def kanmuri_of(shikona, default):
     return max(ps, key=len) if ps else default
 
 
+def master_tail(world, h):
+    """今の師匠の四股名から冠を除いた下の字 (豊雲 → 雲)。記録のない師匠なら空文字列"""
+    m = h['masters'][-1]['id']
+    if m < 0:
+        return ''
+    name = world.rikishi[m].shikona
+    return name[len(kanmuri_of(name, name)):]
+
+
+def free_kanmuri(world):
+    """どの部屋の冠とも紛れない冠の候補 (「若」と「若乃」のように片方が他方を含むものも避ける)"""
+    used = [h['kan'] for h in open_heya(world)]
+    return [p for p in data.PREFIX if not any(p.startswith(k) or k.startswith(p) for k in used)]
+
+
+def new_kanmuri(world, founder=''):
+    """新しい部屋の冠。創設者の四股名の頭の字が空いていればそれ、ふさがっていれば空いている字"""
+    free = free_kanmuri(world) or data.PREFIX
+    own = kanmuri_of(founder, '')
+    return own if own in free else world.rng.choice(free)
+
+
+def rate_text(h):
+    return 'ほぼ全員' if h['rate'] >= 0.8 else '半数ほど' if h['rate'] >= 0.4 else '一部'
+
+
+def fill_rates(world):
+    """冠を付ける割合を部屋ごとに決める前のセーブデータを補う"""
+    for h in world.heya:
+        h.setdefault('rate', KANMURI_RATES[h['id'] % len(KANMURI_RATES)])
+
+
 def _new(world, name, kan, founded, parent, master_id, age):
-    h = {'id': len(world.heya), 'name': name, 'kan': kan, 'founded': founded, 'closed': -1,
+    h = {'id': len(world.heya), 'name': name, 'kan': kan, 'rate': world.rng.choice(KANMURI_RATES),
+         'founded': founded, 'closed': -1,
          'parent': parent, 'masters': [{'id': master_id, 'from': max(founded, 0)}], 'age': age, 'heir': -1}
     world.heya.append(h)
     return h
@@ -45,9 +79,8 @@ def _new(world, name, kan, founded, parent, master_id, age):
 def create_initial(world):
     rng = world.rng
     names = rng.sample(data.HEYA_NAMES, HEYA_COUNT)
-    kans = rng.sample(data.PREFIX, HEYA_COUNT)
-    for name, kan in zip(names, kans):
-        _new(world, name, kan, -1, -1, -1, rng.uniform(40, 64))
+    for name in names:
+        _new(world, name, new_kanmuri(world), -1, -1, -1, rng.uniform(40, 64))
 
 
 def sekitori_count(world):
@@ -136,9 +169,9 @@ def on_retire(world, r, news):
         name, revive = rng.choice(closed), True
     else:
         return
-    nh = _new(world, name, kanmuri_of(r.shikona, h['kan']), world.basho_index, h['id'], r.id, r.age)
+    nh = _new(world, name, new_kanmuri(world, r.shikona), world.basho_index, h['id'], r.id, r.age)
     news.append(f'部屋創設: {former(r)}が{h["name"]}部屋から独立し、'
-                f'{nh["name"]}部屋を{"再興" if revive else "創設"}')
+                f'{nh["name"]}部屋を{"再興" if revive else "創設"}(冠は「{nh["kan"]}」)')
 
 
 def update(world, news):
