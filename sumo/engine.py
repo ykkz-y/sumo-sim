@@ -17,7 +17,10 @@ YOKOZUNA_RETIRE_N = 2   # 横綱はこの場所数続けて YOKOZUNA_RETIRE_W �
                         # 力の落ちた横綱が長く居座ると、横綱の勝率が現実より下がる
 YOKOZUNA_RETIRE_W = 10
 YOKOZUNA_RETIRE_AGE = 29  # ただしこの年齢から
-KADOBAN_BONUS = 0.0     # カド番の大関の強さに足す値(現実のカド番は、皆勤すれば9割が勝ち越す)
+KADOBAN_BONUS = 3.0     # カド番の大関の強さに足す値(現実のカド番は、皆勤すれば9割が勝ち越す)
+KACHIKOSHI_BONUS = 0.0  # 7勝で負けがKACHIKOSHI_FROM以上(勝ち越しに王手)の力士の強さに足す値
+KACHIKOSHI_FROM = 5
+PAIR_RECORD_W = 1.2     # 8日目以降、成績の差を取組の組み方にどれだけ効かせるか
 OZEKI_WINS = 33         # 大関昇進の目安(三役で直近3場所の勝ち星。直近は10勝以上)
 HARIDASHI = {1: 8}  # 前頭n枚目でこの勝ち数以上なら、三役に空きがなくても張出小結にする
 # 割崩し: 優勝争いに絡んだ平幕下位を、終盤に横綱・大関(足りなければ関脇)と当てる
@@ -55,7 +58,8 @@ ABIL_B = 26.25
 TALENT_SPREAD = 7     # 素質の散らばり(指数分布の平均)。大きいほど大関・横綱級が多く現れる
 TALENT_KNEE = 92      # 素質がこれを超えた分は
 TALENT_SOFT = 0.5     # この割合に縮める
-PRIME_YEARS = 2       # 全盛期の年齢を過ぎてから衰え始めるまでの年数
+PRIME_YEARS = 3       # 全盛期の年齢を過ぎてから衰え始めるまでの年数
+CONDITION_SD = 2.5    # 場所ごとの調子のぶれ(標準偏差)
 GROWTH = 0.06         # 若いうちに「現在」が「素質」へ近づく速さ(1場所で差のこの割合)
 DECLINE = {'speed': 1.3, 'power': 1.0, 'oshi': 1.0, 'yotsu': 0.9, 'waza': 0.6, 'mental': 0.2}
 
@@ -214,6 +218,8 @@ def strength(r, opp, day, leader):
         s += 2.0
     if r.kadoban:
         s += KADOBAN_BONUS
+    if r.wins == 7 and r.losses >= KACHIKOSHI_FROM:  # 勝ち越しに王手の一番は気迫で強くなる
+        s += KACHIKOSHI_BONUS
     under_pressure = ((day >= 12 and r.division == '幕内' and r.wins >= leader - 1)
                       or (day == 15 and r.wins == 7)
                       or (r.kadoban and r.wins == 7))
@@ -400,7 +406,7 @@ def make_pairs(rs, day, wari=None, contend=None, broken=None):
             return 30 + (target - day) * 4
         c = abs(ia - ib)
         if day >= 8:
-            c = c * max(0.25, 1 - (day - 7) * 0.1) + abs(a.wins - b.wins) * (day - 7) * 1.2
+            c = c * max(0.25, 1 - (day - 7) * 0.1) + abs(a.wins - b.wins) * (day - 7) * PAIR_RECORD_W
         return c
 
     def solve(remaining, allow_rematch, budget):
@@ -1012,7 +1018,7 @@ def start_basho(world):
     rng = world.rng
     world.day, world.days, world.finished = 0, [], False
     for r in world.active():
-        r.condition = rng.gauss(0, 2.5)
+        r.condition = rng.gauss(0, CONDITION_SD)
         r.stars, r.wins, r.losses, r.absences, r.opponents, r.kin_now = '', 0, 0, 0, [], 0
         r.fusen_pending = False
         r.kyujo = r.injury >= (9 if r.rank == '横綱' else KYUJO_START)
