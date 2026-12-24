@@ -8,11 +8,18 @@ from .model import ABILS, RANK_ORDER, SANSHO, Rikishi, World
 
 MAKUUCHI_SIZE = 42
 JURYO_SIZE = 28
-SCALE = 8.5             # 実力差 → 勝率の変換幅 (差10で約76%)
+SCALE = 7.5             # 実力差 → 勝率の変換幅 (差10で約79%)。小さいほど力の差が勝敗に出る
 MAKUSHITA_LEVEL = 50.0  # 十両が奇数のとき相手になる幕下力士の実力
 KYUJO_MID = 13.0        # 場所中にこれ以上の怪我で途中休場
 KYUJO_START = 14.0      # 場所前にこれ以上の怪我が残っていれば全休
 YOKOZUNA_KYUJO = 0.6    # 横綱は勝ち越しに残り日数のこの割合より多く勝つ必要が出たら途中休場
+YOKOZUNA_RETIRE_N = 2   # 横綱はこの場所数続けて YOKOZUNA_RETIRE_W 勝未満(休場を含む)なら引退。
+                        # 力の落ちた横綱が長く居座ると、横綱の勝率が現実より下がる
+YOKOZUNA_RETIRE_W = 10
+YOKOZUNA_RETIRE_AGE = 29  # ただしこの年齢から
+KADOBAN_BONUS = 0.0     # カド番の大関の強さに足す値(現実のカド番は、皆勤すれば9割が勝ち越す)
+OZEKI_WINS = 33         # 大関昇進の目安(三役で直近3場所の勝ち星。直近は10勝以上)
+HARIDASHI = {1: 8}  # 前頭n枚目でこの勝ち数以上なら、三役に空きがなくても張出小結にする
 # 割崩し: 優勝争いに絡んだ平幕下位を、終盤に横綱・大関(足りなければ関脇)と当てる
 WARI_START_DAY = 11     # この日の取組から
 WARI_MIN_NUM = 8        # 前頭この枚数以下が対象
@@ -45,8 +52,11 @@ STYLE_ADV = {('押し', '技'), ('技', '四つ'), ('四つ', '押し')}
 # (幕内がおおよそ60〜95に散らばる)。勝敗の計算では基準の値に戻すので、勝率のバランスは変わらない
 ABIL_K = 1.25
 ABIL_B = 26.25
+TALENT_SPREAD = 7     # 素質の散らばり(指数分布の平均)。大きいほど大関・横綱級が多く現れる
 TALENT_KNEE = 92      # 素質がこれを超えた分は
 TALENT_SOFT = 0.5     # この割合に縮める
+PRIME_YEARS = 2       # 全盛期の年齢を過ぎてから衰え始めるまでの年数
+GROWTH = 0.06         # 若いうちに「現在」が「素質」へ近づく速さ(1場所で差のこの割合)
 DECLINE = {'speed': 1.3, 'power': 1.0, 'oshi': 1.0, 'yotsu': 0.9, 'waza': 0.6, 'mental': 0.2}
 
 
@@ -103,7 +113,7 @@ def gen_name(world):
 def rand_talent(rng):
     """素質。大半は平凡で、まれに突出した力士が現れる (指数分布)。
     飛び抜けた素質が出すぎると上位を独占して大関が減るので、TALENT_KNEE を超えた分は縮める"""
-    t = 58 + rng.expovariate(1 / 7)
+    t = 58 + rng.expovariate(1 / TALENT_SPREAD)
     if t > TALENT_KNEE:
         t = TALENT_KNEE + (t - TALENT_KNEE) * TALENT_SOFT
     return clamp(t, 50, 99)
@@ -202,6 +212,8 @@ def strength(r, opp, day, leader):
     s = from_abil(overall(r)) + r.condition - r.injury + (r.weight - 150) * 0.03 + (mental - 50) * 0.02
     if opp is not None and (r.style, opp.style) in STYLE_ADV:
         s += 2.0
+    if r.kadoban:
+        s += KADOBAN_BONUS
     under_pressure = ((day >= 12 and r.division == '幕内' and r.wins >= leader - 1)
                       or (day == 15 and r.wins == 7)
                       or (r.kadoban and r.wins == 7))
@@ -737,7 +749,8 @@ def decide_retirements(world, news):
         retiring = False
         if r.rank == '横綱':
             ys = [e for e in r.career if e['rank'] == '横綱']
-            if len(ys) >= 3 and all(e['w'] < 10 for e in ys[-3:]) and r.age >= 29:
+            n = YOKOZUNA_RETIRE_N
+            if len(ys) >= n and all(e['w'] < YOKOZUNA_RETIRE_W for e in ys[-n:]) and r.age >= YOKOZUNA_RETIRE_AGE:
                 retiring = True
             elif len(ys) >= 2 and all(e['w'] < 8 for e in ys[-2:]) and r.age >= 33:
                 retiring = True
@@ -792,11 +805,23 @@ def ozeki_status(r):
     if not (hira or es[0]['rank'] in ('関脇', '小結')) or any(e['rank'] not in ('関脇', '小結') for e in es[1:]):
         return None
     total, last = sum(e['w'] for e in es), es[-1]['w']
-    if total >= 33 and last >= 10:
+    if total >= OZEKI_WINS and last >= 10:
         return 'standard'
-    if (total >= 31 and last >= 10) or (total >= 34 and last >= 9):
+    if (total >= OZEKI_WINS - 2 and last >= 10) or (total >= OZEKI_WINS + 1 and last >= 9):
         return 'borderline'
     return None
+
+
+def ozeki_32(r):
+    """目安に1勝届かない大関候補を、諮問しないで進めるときに昇進させるか。
+    現実(1969年以降)の32勝は12例中6例が昇進。前頭筆頭が起点だと見送られ、直近の優勝か
+    関脇での3場所なら昇進することが多い。この条件だと12例中10例で現実の判断と一致する"""
+    es = r.career[-3:]
+    if sum(e['w'] for e in es) != OZEKI_WINS - 1 or es[-1]['w'] < 10:
+        return False
+    if any(e['rank'] not in ('関脇', '小結') for e in es):
+        return False
+    return es[-1]['yusho'] or all(e['rank'] == '関脇' for e in es)
 
 
 def make_banzuke(world, news, decide=None):
@@ -817,7 +842,10 @@ def make_banzuke(world, news, decide=None):
     def consult(kind, r, status):
         if status is None:
             return False
-        ok = status == 'standard' if decide is None else decide(kind, r, status == 'standard')
+        if decide is not None:
+            ok = decide(kind, r, status == 'standard')
+        else:  # 諮問しないときは目安どおり。32勝は現実の判断にならって一部を昇進させる
+            ok = status == 'standard' or (kind == '大関' and ozeki_32(r))
         if not ok and decide is not None:
             news.append(f'{kind}昇進見送り: {r.shikona}')
         return ok
@@ -894,6 +922,11 @@ def make_banzuke(world, news, decide=None):
             pos[r.id] = -1
     while len(komusubi) < 2:
         komusubi.append(take_best() or take_best(False))
+    # 三役に空きがなくても、前頭上位で十分に勝ち越した力士は張出小結にする
+    for r in sorted((r for r in pool if r.rank == '前頭' and r.wins >= HARIDASHI.get(r.num, 99)),
+                    key=lambda r: (pos[r.id], old_key[r.id])):
+        pool.remove(r)
+        komusubi.append(r)
 
     # 十両から幕下への陥落
     for r in list(pool):
@@ -965,11 +998,11 @@ def develop(r, rng):
     for k in ABILS:
         c = r.cur[k]
         if r.age < r.peak_age:
-            c += (r.pot[k] - c) * 0.06 + rng.gauss(0, 0.3) * ABIL_K
-        elif r.age < r.peak_age + 2:
+            c += (r.pot[k] - c) * GROWTH + rng.gauss(0, 0.3) * ABIL_K
+        elif r.age < r.peak_age + PRIME_YEARS:
             c += rng.gauss(0, 0.3) * ABIL_K
         else:
-            t = r.age - r.peak_age - 2
+            t = r.age - r.peak_age - PRIME_YEARS
             c -= ((0.2 + 0.08 * t) * DECLINE[k] + rng.gauss(0, 0.25)) * ABIL_K
         r.cur[k] = clamp(c, 1, 100)
 
