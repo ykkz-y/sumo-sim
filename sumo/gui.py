@@ -8,7 +8,7 @@ from tkinter import filedialog, ttk
 from . import engine
 from .mobile import (ANDROID, MOBILE, OPEN, ChoicePage, Combo, PickPage, TouchScroll, Window, ask_ok, ask_yes_no,
                      go_back, mobile_scale, setup_style, show_message, touch_tree, wrap_label)
-from .model import ABIL_JP, ABILS, SANSHO, STYLES, World
+from .model import ABIL_JP, ABILS, SANSHO, STYLES, World, auto_yomi
 
 FONT = ('Yu Gothic UI', 10)
 # 日本語のフォントの候補(上から順に、見つかったものを使う)。
@@ -327,7 +327,7 @@ class App(tk.Tk):
         f = ttk.Frame(self.nb)
         top = ttk.Frame(f, padding=4)
         top.pack(fill='x')
-        ttk.Label(top, text='絞り込み ' if MOBILE else '四股名で絞り込み: ').pack(side='left')
+        ttk.Label(top, text='絞り込み ' if MOBILE else '四股名・よみで絞り込み: ').pack(side='left')
         self.filter_var = tk.StringVar()
         self.filter_var.trace_add('write', lambda *a: self.refresh())
         ttk.Entry(top, textvariable=self.filter_var, width=10 if MOBILE else 16).pack(side='left')
@@ -336,11 +336,14 @@ class App(tk.Tk):
                         command=self.refresh).pack(side='left', padx=12)
         ttk.Label(top, text='' if MOBILE else '(行をダブルクリックで詳細・編集)').pack(side='left')
         tf, self.t_meikan = self.tree(f, [
-            ('name', '四股名', 110, 'w'), ('state', '現在', 110, 'w'), ('best', '最高位', 100, 'w'),
+            ('name', '四股名', 110, 'w'), ('yomi', 'よみ', 150, 'w'), ('state', '現在', 110, 'w'),
+            ('best', '最高位', 100, 'w'),
             ('age', '年齢', 44, 'e'), ('from', '出身', 100, 'w'), ('style', '型', 44, 'center'),
             ('nb', '幕内場所', 70, 'e'), ('w', '幕内勝', 60, 'e'), ('l', '幕内敗', 60, 'e'),
             ('yusho', '優勝', 44, 'e'), ('sansho', '三賞', 44, 'e'), ('kin', '金星', 44, 'e'),
         ], self.open_selected, M_MEIKAN)
+        if MOBILE:  # 画面が狭いので、よみは詳細の画面だけに出す
+            self.t_meikan.configure(displaycolumns=[c for c in self.t_meikan['displaycolumns'] if c != 'yomi'])
         tf.pack(fill='both', expand=True)
         self.nb.add(f, text='名鑑' if MOBILE else '力士名鑑')
 
@@ -660,12 +663,14 @@ class App(tk.Tk):
     def refresh_meikan(self):
         w = self.world
         text = self.filter_var.get().strip()
-        rs = [r for r in w.rikishi.values() if (r.active or self.retired_var.get()) and text in r.shikona]
+        rs = [r for r in w.rikishi.values() if (r.active or self.retired_var.get())
+              and (text in r.shikona or text in r.yomi_text())]
         rs.sort(key=lambda r: (not r.active, r.key() if r.active else tuple(r.best_key), -r.yusho))
         rows = []
         for r in rs:
             n, wins, losses, _ = r.makuuchi_total()
-            rows.append((str(r.id), (r.shikona, self.state_text(r), r.best_label, int(r.age), r.shusshin, r.style,
+            rows.append((str(r.id), (r.shikona, r.yomi_text(), self.state_text(r), r.best_label, int(r.age),
+                                     r.shusshin, r.style,
                                      n or '', wins or '', losses or '', r.yusho or '',
                                      sum(r.sansho.values()) or '', r.kinboshi or ''),
                          () if r.active else ('kyujo',)))
@@ -910,8 +915,9 @@ class DetailWindow(Window):
         self.title(r.shikona)
         n, wins, losses, absences = r.makuuchi_total()
         sansho = ' '.join(f'{s}{c}' for s, c in r.sansho.items() if c) or 'なし'
+        yomi = r.yomi_text()
         self.head.set(
-            f'{r.shikona}  {self.app.state_text(r)}  最高位 {r.best_label}\n'
+            f'{r.shikona}{f"({yomi})" if yomi else ""}  {self.app.state_text(r)}  最高位 {r.best_label}\n'
             f'{r.shusshin}出身  {int(r.age)}歳  {r.height}cm {r.weight}kg  {r.style}相撲  '
             f'実力 {engine.overall(r):.0f}  全盛期 {r.peak_age:.0f}歳前後\n'
             f'幕内 {n}場所 {record_text(wins, losses, absences)}  優勝 {r.yusho}回  三賞 {sansho}  '
@@ -1026,7 +1032,8 @@ class EditDialog(Window):
         frm = ttk.Frame(self, padding=12)
         frm.pack()
         self.vars = {}
-        fields = [('shikona', '四股名', r.shikona), ('shusshin', '出身', r.shusshin), ('age', '年齢', round(r.age, 1)),
+        fields = [('shikona', '四股名', r.shikona), ('yomi', 'よみ (空欄=自動)', r.yomi_text()),
+                  ('shusshin', '出身', r.shusshin), ('age', '年齢', round(r.age, 1)),
                   ('height', '身長 (cm)', r.height), ('weight', '体重 (kg)', r.weight),
                   ('peak_age', '全盛期の年齢', round(r.peak_age, 1)), ('injury', '怪我 (0=なし)', round(r.injury, 1))]
         for i, (key, label, value) in enumerate(fields):
@@ -1090,6 +1097,11 @@ class EditDialog(Window):
             show_message(self, '入力エラー', str(e), error=True)
             return
         r = self.r
+        # よみは、欄を書き換えたときだけ手入力として残す。四股名だけを変えたら新しい名前から作り直す
+        if v['yomi'] != r.yomi_text():
+            r.yomi = '' if v['yomi'] == auto_yomi(v['shikona']) else v['yomi']
+        elif v['shikona'] != r.shikona:
+            r.yomi = ''
         r.shikona, r.shusshin, r.style = v['shikona'], v['shusshin'], v['style']
         # 小数部は場所ごとの加齢で変わるため、表示値から動かしたときだけ上書きする
         for key, value in parsed.items():

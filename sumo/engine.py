@@ -86,12 +86,19 @@ def overall(r):
 
 ALL_NAMES = sorted({p + s for p in data.PREFIX for s in data.SUFFIX
                     if len(p + s) <= 5 and p + s not in data.BLOCKED_NAMES})
+WORD_RATE = 0.1        # 新しい四股名を実在の単語(data.WORD_NAMES)から選ぶ割合。使い切ったら組み合わせだけにする
 NAME_REUSE_POOL = 100  # 名前が尽きたら、引退から時間のたった順にこの数の中から引き継ぐ
 
 
 def gen_name(world):
     """新しい四股名。部品の組み合わせ(約5400通り)が尽きたら、引退力士の四股名を引き継ぐ"""
     rng = world.rng
+    if rng.random() < WORD_RATE:
+        words = [n for n in data.WORD_NAMES if n not in world.used_names]
+        if words:
+            name = rng.choice(words)
+            world.used_names.add(name)
+            return name
     for _ in range(200):
         name = rng.choice(data.PREFIX) + rng.choice(data.SUFFIX)
         if name not in world.used_names and name not in data.BLOCKED_NAMES and len(name) <= 5:
@@ -110,7 +117,9 @@ def gen_name(world):
     for r in world.rikishi.values():
         if not r.active:
             last[r.shikona] = max(last.get(r.shikona, -1), r.retired_at)
-    cands = sorted((n for n in ALL_NAMES if n not in taken), key=lambda n: (last.get(n, -1), n))
+    # まだ使っていない単語は WORD_RATE の割合で出すので、ここには含めない
+    names = ALL_NAMES + [n for n in data.WORD_NAMES if n in world.used_names]
+    cands = sorted((n for n in names if n not in taken), key=lambda n: (last.get(n, -1), n))
     return rng.choice(cands[:NAME_REUSE_POOL])
 
 

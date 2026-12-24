@@ -2,8 +2,9 @@
 import json
 import random
 from dataclasses import dataclass, field, fields
+from functools import lru_cache
 
-from .data import BASHO
+from .data import BASHO, WORD_NAMES, YOMI_ON, YOMI_PREFIX, YOMI_SPECIAL, YOMI_SUFFIX
 
 ABILS = ['oshi', 'yotsu', 'waza', 'speed', 'power', 'mental']
 ABIL_JP = {'oshi': '突き押し', 'yotsu': '四つ', 'waza': '技', 'speed': '出足', 'power': '足腰', 'mental': '精神'}
@@ -17,6 +18,23 @@ def rank_label(rank, num, side):
     if rank in ('前頭', '十両'):
         return f'{side}{rank}{num}'
     return f'{side}{rank}' + (str(num) if num > 1 else '')
+
+
+@lru_cache(maxsize=None)
+def auto_yomi(name):
+    """四股名の読み。単語の四股名は表から、ほかは部品から作る。どちらでもない名前は空文字"""
+    for table in (WORD_NAMES, YOMI_SPECIAL):
+        if name in table:
+            return table[name]
+    for i in range(1, len(name)):
+        pre, suf = YOMI_PREFIX.get(name[:i]), name[i:]
+        if pre and suf in YOMI_SUFFIX:
+            if isinstance(pre, tuple):
+                pre = pre[suf in YOMI_ON]
+            if pre.endswith('の') and suf[0] in 'ノの乃':  # 「阿武ノ海」などで「の」を重ねない
+                pre = pre[:-1]
+            return pre + YOMI_SUFFIX[suf]
+    return ''
 
 
 @dataclass(eq=False)
@@ -62,12 +80,16 @@ class Rikishi:
     retire_reason: str = ''
     best_key: list = field(default_factory=lambda: [9, 99, 1])
     best_label: str = ''
+    yomi: str = ''  # 手で入力した四股名の読み。空なら auto_yomi で決める
 
     def key(self):
         return (RANK_ORDER[self.rank], self.num, 0 if self.side == '東' else 1)
 
     def label(self):
         return rank_label(self.rank, self.num, self.side)
+
+    def yomi_text(self):
+        return self.yomi or auto_yomi(self.shikona)
 
     def record(self):
         s = f'{self.wins}勝{self.losses}敗'

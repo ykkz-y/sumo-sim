@@ -12,7 +12,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.stdout.reconfigure(encoding='utf-8')
 
 from sumo import engine  # noqa: E402
-from sumo.model import World  # noqa: E402
+from sumo.model import World, auto_yomi  # noqa: E402
 
 
 def check(world):
@@ -28,6 +28,7 @@ def check(world):
 
 
 def main():
+    assert all(map(auto_yomi, engine.ALL_NAMES)), 'よみを作れない四股名がある'
     years = int(sys.argv[1]) if len(sys.argv) > 1 else 50
     seed = int(sys.argv[2]) if len(sys.argv) > 2 else 1
     w = engine.new_world(seed)
