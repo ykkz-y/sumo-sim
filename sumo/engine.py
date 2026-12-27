@@ -16,7 +16,8 @@ YOKOZUNA_KYUJO = 0.6    # 横綱は勝ち越しに残り日数のこの割合よ
 YOKOZUNA_RETIRE_N = 2   # 横綱はこの場所数続けて YOKOZUNA_RETIRE_W 勝未満(休場を含む)なら引退。
                         # 力の落ちた横綱が長く居座ると、横綱の勝率が現実より下がる
 YOKOZUNA_RETIRE_W = 10
-YOKOZUNA_RETIRE_AGE = 29  # ただしこの年齢から
+                        # ただし全盛期を過ぎて衰え始める年齢(peak_age + PRIME_YEARS)から
+YOKOZUNA_FIRST_BONUS = 1.5  # 横綱として初優勝するまで、強さに足す値(優勝しないまま引退する横綱を減らす)
 KADOBAN_BONUS = 3.0     # カド番の大関の強さに足す値(現実のカド番は、皆勤すれば9割が勝ち越す)
 KACHIKOSHI_BONUS = 0.0  # 7勝で負けがKACHIKOSHI_FROM以上(勝ち越しに王手)の力士の強さに足す値
 KACHIKOSHI_FROM = 5
@@ -24,6 +25,7 @@ LEADER_BONUS = 3.0      # 終盤に単独で先頭に立つ力士の強さに足
 LEADER_START_DAY = 14   # LEADER_BONUS を足し始める日
 PAIR_RECORD_W = 1.2     # 8日目以降、成績の差を取組の組み方にどれだけ効かせるか
 OZEKI_WINS = 33         # 大関昇進の目安(三役で直近3場所の勝ち星。直近は10勝以上)
+KOMUSUBI_UP_WINS = 10   # 小結でこの勝ち数以上なら、関脇に空きがなくても関脇に上げる
 HARIDASHI = {1: 8}  # 前頭n枚目でこの勝ち数以上なら、三役に空きがなくても張出小結にする
 # 割崩し: 優勝争いに絡んだ平幕下位を、終盤に横綱・大関(足りなければ関脇)と当てる
 WARI_START_DAY = 11     # この日の取組から
@@ -229,6 +231,8 @@ def strength(r, opp, day, leader):
         s += 2.0
     if r.kadoban:
         s += KADOBAN_BONUS
+    if r.rank == '横綱' and not any(e['yusho'] for e in r.career if e['rank'] == '横綱'):
+        s += YOKOZUNA_FIRST_BONUS
     if r.wins == 7 and r.losses >= KACHIKOSHI_FROM:  # 勝ち越しに王手の一番は気迫で強くなる
         s += KACHIKOSHI_BONUS
     under_pressure = ((day >= 12 and r.division == '幕内' and r.wins >= leader)
@@ -780,9 +784,7 @@ def decide_retirements(world, news):
         if r.rank == '横綱':
             ys = [e for e in r.career if e['rank'] == '横綱']
             n = YOKOZUNA_RETIRE_N
-            if len(ys) >= n and all(e['w'] < YOKOZUNA_RETIRE_W for e in ys[-n:]) and r.age >= YOKOZUNA_RETIRE_AGE:
-                retiring = True
-            elif len(ys) >= 2 and all(e['w'] < 8 for e in ys[-2:]) and r.age >= 33:
+            if len(ys) >= n and all(e['w'] < YOKOZUNA_RETIRE_W for e in ys[-n:]) and r.age >= r.peak_age + PRIME_YEARS:
                 retiring = True
         else:
             p = 0.0
@@ -916,7 +918,7 @@ def make_banzuke(world, news, decide=None):
             else:
                 pool.append(r)
                 base[r.id] = -4
-        elif r.wins >= 11:
+        elif r.wins >= KOMUSUBI_UP_WINS:
             sekiwake.append(r)
         elif r.wins >= 8:
             kom_keep.append(r)
