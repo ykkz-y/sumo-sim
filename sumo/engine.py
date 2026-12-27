@@ -20,6 +20,8 @@ YOKOZUNA_RETIRE_AGE = 29  # ただしこの年齢から
 KADOBAN_BONUS = 3.0     # カド番の大関の強さに足す値(現実のカド番は、皆勤すれば9割が勝ち越す)
 KACHIKOSHI_BONUS = 0.0  # 7勝で負けがKACHIKOSHI_FROM以上(勝ち越しに王手)の力士の強さに足す値
 KACHIKOSHI_FROM = 5
+LEADER_BONUS = 3.0      # 終盤に単独で先頭に立つ力士の強さに足す値(大きいほど優勝決定戦が減り、全勝優勝が増える)
+LEADER_START_DAY = 14   # LEADER_BONUS を足し始める日
 PAIR_RECORD_W = 1.2     # 8日目以降、成績の差を取組の組み方にどれだけ効かせるか
 OZEKI_WINS = 33         # 大関昇進の目安(三役で直近3場所の勝ち星。直近は10勝以上)
 HARIDASHI = {1: 8}  # 前頭n枚目でこの勝ち数以上なら、三役に空きがなくても張出小結にする
@@ -229,7 +231,7 @@ def strength(r, opp, day, leader):
         s += KADOBAN_BONUS
     if r.wins == 7 and r.losses >= KACHIKOSHI_FROM:  # 勝ち越しに王手の一番は気迫で強くなる
         s += KACHIKOSHI_BONUS
-    under_pressure = ((day >= 12 and r.division == '幕内' and r.wins >= leader - 1)
+    under_pressure = ((day >= 12 and r.division == '幕内' and r.wins >= leader)
                       or (day == 15 and r.wins == 7)
                       or (r.kadoban and r.wins == 7))
     if under_pressure:
@@ -237,8 +239,20 @@ def strength(r, opp, day, leader):
     return s
 
 
-def bout_prob(world, a, b, day, leader):
+def sole_leader(world, day):
+    """終盤に、優勝争いで単独の先頭に立っている力士の id。いなければ None"""
+    if day < LEADER_START_DAY:
+        return None
+    lost = {r.id: r.losses + r.absences for r in world.active('幕内')}
+    best = min(lost.values())
+    top = [i for i, n in lost.items() if n == best]
+    return top[0] if len(top) == 1 else None
+
+
+def bout_prob(world, a, b, day, leader, sole=None):
     d = strength(a, b, day, leader) - strength(b, a, day, leader)
+    if sole is not None:
+        d += LEADER_BONUS * ((a.id == sole) - (b.id == sole))
     d += affinity(world.seed, a.id, b.id) + h2h_term(world, a, b)
     return 1 / (1 + math.exp(-d / SCALE))
 
@@ -292,7 +306,7 @@ def apply_result(world, w, l, fusen):
             w.kin_now += 1
 
 
-def play(world, a, b, day, leader, division):
+def play(world, a, b, day, leader, division, sole=None):
     """一番取らせて取組結果の辞書を返す。両者休場なら None。"""
     rng = world.rng
     if a.fusen_pending and b.fusen_pending:
@@ -306,7 +320,7 @@ def play(world, a, b, day, leader, division):
         w, l = (b, a) if a.fusen_pending else (a, b)
         apply_result(world, w, l, True)
         return {'a': a.id, 'b': b.id, 'w': w.id, 'k': '不戦', 'div': division}
-    w, l = (a, b) if rng.random() < bout_prob(world, a, b, day, leader) else (b, a)
+    w, l = (a, b) if rng.random() < bout_prob(world, a, b, day, leader, sole) else (b, a)
     apply_result(world, w, l, False)
     roll_injury(world, a, day)
     roll_injury(world, b, day)
@@ -559,6 +573,7 @@ def advance_day(world):
         j_act.remove(j)
         m_act.append(j)
     leader = max((r.wins for r in mk), default=0)
+    sole = sole_leader(world, day)
     bouts = []
     wari = wari_targets(world, m_act, day)
     broken = []
@@ -567,7 +582,7 @@ def advance_day(world):
             c, u = (a, b) if a.id in wari else (b, a)
             world.news.append(f'{day}日目: 割崩し 優勝争いの{c.shikona}({c.label()} {c.record()})を'
                               f'{u.label()}{u.shikona}に当てる')
-        bout = play(world, a, b, day, leader, '幕内')
+        bout = play(world, a, b, day, leader, '幕内', sole)
         if bout:
             bouts.append(bout)
     for a, b in broken:
