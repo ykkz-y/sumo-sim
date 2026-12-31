@@ -199,6 +199,18 @@ def add_rikishi(world, r):
     world.used_names.add(r.shikona)
 
 
+def cond_text(r):
+    return '好調' if r.condition >= 2 else '不調' if r.condition <= -2 else '普通'
+
+
+def injury_text(r):
+    if r.kyujo:
+        return '休場'
+    if r.injury <= 0.5:
+        return ''
+    return '軽傷' if r.injury < 5 else '負傷' if r.injury < KYUJO_MID else '重傷'
+
+
 # ---------------------------------------------------------------- 一番の勝敗
 
 def affinity(seed, a, b):
