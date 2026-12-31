@@ -24,10 +24,18 @@ M_BOUTS = {'en': 74, 'ew': 46, 'em': 26, 'k': 92, 'wm': 26, 'ww': 46, 'wn': 74, 
 M_RIK_BOUTS = {'d': 54, 'm': 26, 'k': 92, 'on': 74, 'or': 78, 'orec': 80}
 M_YUSHO = {'b': 146, 'name': 74, 'rank': 78, 'rec': 80}
 M_YOKOZUNA = {'n': 36, 'name': 74, 'promo': 200, 'yusho': 64}
+M_ERA = {'from': 146, 'len': 50, 'n': 72, 'names': 220}
 M_OZEKI = {'n': 36, 'name': 74, 'promo': 200, 'sum': 60}
 M_CAREER = {'b': 146, 'rank': 78, 'rec': 80, 'note': 100, 'stars': 206}
 M_H2H = {'name': 78, 'n': 46, 'w': 40, 'l': 40, 'rate': 52, 'rank': 110}
 M_MEIKAN = {'name': 78, 'state': 100, 'best': 80, 'yusho': 44, 'age': 44}
+# 「横綱の時代」の絞り込み {名前: 横綱の人数の条件} (None は顔ぶれが変わるごとに区切る)
+ERAS = {
+    'すべて': None,
+    '横綱空位': lambda n: n == 0,
+    '一人横綱': lambda n: n == 1,
+    '4横綱以上': lambda n: n >= 4,
+}
 RANKINGS = {
     '優勝回数': lambda r: r.yusho,
     '幕内勝利数': lambda r: r.makuuchi_total()[1],
@@ -284,6 +292,24 @@ class App(tk.Tk):
             ('yusho', '通算優勝', 64, 'e'), ('end', '引退', 150, 'w'),
         ], self.open_selected, M_YOKOZUNA)
         rec.add(f, text='横綱' if MOBILE else '歴代横綱')
+        f = ttk.Frame(rec)
+        top = ttk.Frame(f, padding=4)
+        top.pack(fill='x')
+        self.era_var = tk.StringVar(value='すべて')
+        box = Combo(top, textvariable=self.era_var, values=list(ERAS), state='readonly', width=12)
+        box.pack(side='left')
+        box.bind('<<ComboboxSelected>>', lambda e: self.refresh())
+        if not MOBILE:
+            ttk.Label(top, text=' (行をダブルクリックで、その期間の最初の場所の番付へ)').pack(side='left')
+        self.era_text = tk.StringVar()
+        wrap_label(ttk.Label(f, textvariable=self.era_text, padding=(8, 2, 8, 6))).pack(fill='x')
+        tf, self.t_era = self.tree(f, [
+            ('from', '始まり', 150, 'w'), ('to', '終わり', 150, 'w'), ('len', '場所数', 60, 'e'),
+            ('n', '人数', 80, 'center'), ('names', '横綱', 330, 'w'),
+            ('start', '始まりのできごと', 230, 'w'), ('end', '終わりのできごと', 230, 'w'),
+        ], self.open_era, M_ERA)
+        tf.pack(fill='both', expand=True)
+        rec.add(f, text='時代' if MOBILE else '横綱の時代')
         f, self.t_ozeki = self.tree(rec, [
             ('n', '代', 44, 'e'), ('name', '四股名', 100, 'w'), ('from', '出身', 90, 'w'),
             ('promo', '昇進場所', 200, 'w'), ('p3', '3場所前', 150, 'w'), ('p2', '2場所前', 150, 'w'),
@@ -529,12 +555,15 @@ class App(tk.Tk):
             self.refresh_yokozuna()
             return
         if sub == 2:
-            self.refresh_ozeki()
+            self.refresh_era()
             return
         if sub == 3:
+            self.refresh_ozeki()
+            return
+        if sub == 4:
             self.refresh_annual()
             return
-        sub = {0: 0, 4: 1, 5: 2}[sub]
+        sub = {0: 0, 5: 1, 6: 2}[sub]
         if sub == 0:
             rows, count = [], {}
             for h in w.history:
@@ -594,6 +623,48 @@ class App(tk.Tk):
                 sum(e['yusho'] for e in es), r.yusho, end,
             ), ('lead',) if r.active else ()))
         self.fill(self.t_yokozuna, rows[::-1])
+
+    def refresh_era(self):
+        """横綱の時代: 横綱の人数の内訳と、顔ぶれの移り変わり"""
+        w = self.world
+        by_basho = engine.yokozuna_by_basho(w)
+        total = len(by_basho)
+        counts = [len(rs) for rs in by_basho]
+
+        def longest(name):
+            eras = engine.yokozuna_eras(w, by_basho, ERAS[name])
+            if not eras:
+                return f'{name} なし'
+            s, e = max(eras, key=lambda x: x[1] - x[0])[:2]
+            return f'{name} {e - s + 1}場所({w.basho_name(s)}から)'
+        self.era_text.set(
+            f'全{total}場所 平均{sum(counts) / total:.2f}人　'
+            + '　'.join(f'{f"{n}人" if n else "空位"} {counts.count(n)}場所({counts.count(n) / total:.1%})'
+                       for n in sorted(set(counts)))
+            + '\n最長: ' + '　'.join(longest(k) for k, match in ERAS.items() if match))
+
+        def change(b):
+            new, gone = engine.yokozuna_change(by_basho, b)
+            return ' '.join([f'{r.shikona}が{"番付から外れる" if r.active else "引退"}' for r in gone]
+                            + [f'{r.shikona}が新横綱' for r in new])
+        rows = []
+        for s, e, rs, lo, hi in engine.yokozuna_eras(w, by_basho, ERAS[self.era_var.get()]):
+            names = '・'.join(r.shikona for r in rs)
+            if len(rs) > hi:  # 期間の途中で入れ替わりがあり、同時にいた人数より多い
+                names = f'延べ{len(rs)}人: {names}'
+            rows.append((f'e{s}', (
+                w.basho_name(s), '(継続中)' if e == total - 1 else w.basho_name(e), e - s + 1,
+                '空位' if hi == 0 else f'{hi}人' if lo == hi else f'{lo}〜{hi}人', names or '―',
+                change(s) if s else '(開始時)', change(e + 1),
+            ), ('sep',) if hi == 0 else ('lead',) if hi >= 4 else ()))
+        self.fill(self.t_era, rows[::-1])
+
+    def open_era(self, tree):
+        """選んだ期間の最初の場所を「過去の番付」で開く"""
+        sel = tree.selection()
+        if sel and int(sel[0][1:]) < len(self.world.history):  # 終わっていない今場所はまだ載っていない
+            self.past_var.set(self.world.basho_name(int(sel[0][1:])))
+            self.rec_nb.select(6)
 
     def refresh_ozeki(self):
         """歴代大関。再昇進は代を空けて載せる。陥落翌場所の10勝による特例復帰は昇進に数えない"""

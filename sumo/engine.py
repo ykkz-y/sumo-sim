@@ -1097,3 +1097,45 @@ def annual_leaders(world, totals):
     """年間最多勝の力士 (同数なら複数) と勝数"""
     best = max(t[0] for t in totals.values())
     return [world.rikishi[i] for i, t in totals.items() if t[0] == best], best
+
+
+def yokozuna_by_basho(world):
+    """場所ごとの番付上の横綱 [[力士, ...], ...] (添字は場所番号)。番付発表済みなら今場所も含める"""
+    out = [[] for _ in range(world.basho_index + 1)]
+    for r in world.rikishi.values():
+        bs = {e['b'] for e in r.career if e['rank'] == '横綱'}
+        if r.active and r.rank == '横綱':
+            bs.add(world.basho_index)
+        for b in bs:
+            out[b].append(r)
+    first = {}
+    for b, rs in enumerate(out):
+        for r in rs:
+            first.setdefault(r.id, b)
+    for rs in out:
+        rs.sort(key=lambda r: (first[r.id], r.id))
+    return out
+
+
+def yokozuna_eras(world, by_basho, match=None):
+    """横綱の時代を (最初の場所, 最後の場所, 延べの横綱, 最少人数, 最多人数) で古い順に返す。
+    match がなければ顔ぶれが変わるごとに区切り、match(人数) を渡すとそれを満たす続いた期間をまとめる"""
+    eras = []
+    for b, rs in enumerate(by_basho):
+        n = len(rs)
+        if match and not match(n):
+            continue
+        if eras and eras[-1][1] == b - 1 and (match or rs == by_basho[b - 1]):
+            s, _, names, lo, hi = eras[-1]
+            eras[-1] = (s, b, names + [r for r in rs if r not in names], min(lo, n), max(hi, n))
+        else:
+            eras.append((b, b, list(rs), n, n))
+    return eras
+
+
+def yokozuna_change(by_basho, b):
+    """場所 b の番付で前の場所から横綱の顔ぶれがどう変わったか (新横綱, いなくなった横綱)"""
+    if not 0 < b < len(by_basho):
+        return [], []
+    prev, now = by_basho[b - 1], by_basho[b]
+    return [r for r in now if r not in prev], [r for r in prev if r not in now]
