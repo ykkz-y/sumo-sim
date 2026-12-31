@@ -692,6 +692,7 @@ class App(tk.Tk):
                         break
                 items.append((b, r.id, r, i == 0, es[max(0, i - 3):i], n,
                               any(x == '大関' for x in ranks[:i])))
+        latest = {r.id: b for b, _, r, *_ in items}  # 力士ごとの最後の昇進(色を付けるのはこの行だけ)
         rows, num = [], 0
         for b, _, r, start, pre, n, again in sorted(items, key=lambda x: x[:2]):
             if not again:
@@ -704,7 +705,7 @@ class App(tk.Tk):
                 '' if start else f'{sum(e["w"] for e in pre)}勝',
                 int(r.age - (last - b) / 6), n, r.best_label,
                 '現役' if r.active else w.basho_name(r.retired_at),
-            ), ('lead',) if r.active and r.rank == '大関' else ()))
+            ), ('lead',) if r.active and r.rank == '大関' and b == latest[r.id] else ()))
         self.fill(self.t_ozeki, rows[::-1])
 
     def open_ozeki(self, tree):
