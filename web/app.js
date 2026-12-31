@@ -3,8 +3,9 @@ const narrow = matchMedia("(max-width: 700px)");
 
 // ---------------------------------------------------------------- Worker とのやりとり
 
-const worker = new Worker("worker.js", { type: "module" });
+const BOOT_TRIES = 4;
 const waiting = new Map();
+let worker;
 let lastId = 0;
 
 function call(fn, args = [], times = 1) {
@@ -18,21 +19,55 @@ function showError(message) {
   $("status").textContent = `エラー: ${message}`;
 }
 
-worker.onmessage = ({ data }) => {
-  if (data.type === "ready") {
-    start(performance.now()).catch((e) => showError(e.message));
-  } else if (data.type === "progress") {
+// 起動に失敗したまま進めないときは、再読み込みを促す
+function bootFailed(message) {
+  showError(message);
+  $("reload").hidden = false;
+}
+
+$("reload").addEventListener("click", () => location.reload());
+
+// 計算用の Worker を起動する。通信の一時的な失敗に備え、間をあけて Worker ごと作り直す
+function boot(tries = 1) {
+  let settled = false; // この Worker の起動の成否が決まったか
+  const failed = (message) => {
+    if (settled) return;
+    settled = true;
+    worker.terminate();
+    if (tries >= BOOT_TRIES) {
+      bootFailed(`${message} 通信環境を確認して、再読み込みしてください。`);
+      return;
+    }
+    $("status").textContent = `読み込みをやり直しています…(${tries + 1}回目)`;
+    setTimeout(() => boot(tries + 1), 1000 * tries);
+  };
+  worker = new Worker("worker.js", { type: "module" });
+  worker.onmessage = ({ data }) => {
+    if (data.type === "error") {
+      failed(`読み込みに失敗しました(${data.message})。`);
+    } else if (data.type === "ready") {
+      settled = true;
+      start(performance.now()).catch((e) => bootFailed(e.message));
+    } else {
+      receive(data);
+    }
+  };
+  worker.onerror = () => {
+    if (settled) showError("計算の処理で問題が起きました。再読み込みしてください。");
+    else failed("読み込みに失敗しました。");
+  };
+}
+
+function receive(data) {
+  if (data.type === "progress") {
     $("status").textContent = `進行中… ${data.done}/${data.times}場所 (${data.name})`;
-  } else if (data.type === "error") {
-    showError(data.message);
   } else {
     const { resolve, reject } = waiting.get(data.id);
     waiting.delete(data.id);
     if (data.error) reject(new Error(data.error));
     else resolve({ result: data.result, ms: data.ms });
   }
-};
-worker.onerror = () => showError("読み込みに失敗しました。通信環境を確認してください。");
+}
 
 const query = async (fn, ...args) => (await call(fn, args)).result;
 
@@ -266,6 +301,7 @@ async function openDetail(id) {
   ["detail-head", "detail-tabs", "detail-side", "detail-body"].forEach((n) => $(n).replaceChildren());
   $("detail-head").textContent = "読み込み中…";
   $("detail").hidden = false;
+  document.querySelector("#detail .window").scrollTop = 0;
   await renderDetail();
 }
 
@@ -684,6 +720,21 @@ async function start(loadedAt) {
   });
 }
 
+// スマホのメニュー。中のボタンか、メニューの外を押すと閉じる
+function openMenu(open) {
+  $("menu").classList.toggle("open", open);
+  $("menu-button").setAttribute("aria-expanded", open);
+}
+
+$("menu-button").addEventListener("click", () => openMenu(!$("menu").classList.contains("open")));
+document.addEventListener("click", (e) => {
+  const inside = e.target.closest("#menu") && !e.target.closest("button");
+  if (!inside && !e.target.closest("#menu-button")) openMenu(false);
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") openMenu(false);
+});
+
 // PC 版と同じく 1〜100 年に収める。空や数字以外なら何もしない
 $("run-years").addEventListener("click", () => {
   const years = Math.trunc($("years").valueAsNumber);
@@ -694,3 +745,5 @@ $("run-years").addEventListener("click", () => {
 
 document.querySelectorAll("button[data-fn]").forEach((b) =>
   b.addEventListener("click", () => advance(b.dataset.fn, Number(b.dataset.times || 1))));
+
+boot();

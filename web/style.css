@@ -9,6 +9,8 @@ button, select, input { font: inherit; }
 button { padding: 6px 14px; cursor: pointer; }
 button:disabled { cursor: default; }
 select, input[type="search"] { padding: 4px; max-width: 100%; }
+#menu-button { display: none; }
+#menu { display: contents; }
 .years { display: flex; gap: 2px; align-items: stretch; }
 .years input { width: 4.5em; padding: 4px; }
 .files { display: flex; flex-wrap: wrap; gap: 6px; margin-left: 12px; }
@@ -28,10 +30,10 @@ dialog .bar { justify-content: flex-end; }
 .hint { font-size: 0.75rem; color: #555; margin: 8px 0; }
 #editor-error { color: #b00020; margin: 0 0 8px; }
 #editor-error:empty { display: none; }
-#file-name { font-size: 0.8rem; }
+#notes { min-height: 1.4em; font-size: 0.8rem; }
 .tip { font-size: 0.8rem; color: #666; }
 #namer input { max-width: 100%; margin: 4px 0 12px; }
-#info { color: #777; font-size: 0.8rem; }
+#info { color: #777; }
 nav { display: flex; gap: 2px; margin-top: 8px; border-bottom: 1px solid #ccc; overflow-x: auto; }
 nav:empty { display: none; }
 nav button { border: 1px solid #ccc; border-bottom: 0; background: #eee; white-space: nowrap; }
@@ -66,11 +68,37 @@ footer { font-size: 0.7rem; color: #777; padding: 4px 8px; }
 .lower { flex: 1; overflow: auto; min-height: 80px; }
 .subhead { font-size: 0.85rem; padding: 6px 0 2px; }
 
+/* 狭いか低い画面(スマホの縦向きと横向き)では、進めるボタンを1段にし、ほかはメニューに入れる */
+@media (max-width: 700px), (max-height: 500px) {
+  #actions { position: relative; flex-wrap: nowrap; gap: 4px; }
+  #actions > button { display: block; flex: 1 1 auto; padding: 8px 4px; white-space: nowrap; }
+  .wide { display: none; }
+  #menu { display: none; }
+  #menu.open {
+    display: flex; flex-direction: column; gap: 6px; position: absolute; top: 100%; right: 0; z-index: 2;
+    width: min(260px, 100%); max-height: 70dvh; overflow: auto; padding: 10px;
+    background: #fff; border: 1px solid #888; box-shadow: 0 4px 12px rgb(0 0 0 / 30%);
+  }
+  .years .act { flex: 1; }
+  .files { flex-direction: column; flex-wrap: nowrap; margin-left: 0; }
+}
+
+/* 低い画面では上下の表を高さで分け合えないので、詳細の全体をスクロールする */
+@media (max-height: 500px) {
+  h1 { margin-bottom: 4px; }
+  nav { margin-top: 2px; }
+  #detail { padding: 0; }
+  .window { overflow: auto; padding-top: 0; }
+  .window > .bar { position: sticky; top: 0; z-index: 1; background: #fff; padding: 6px 0; }
+  .detail-main, #detail-body { flex: none; }
+  .upper { flex: none; max-height: 190px; }
+  .lower { flex: none; }
+}
+
 @media (max-width: 700px) {
   th, td { height: 34px; }
   button { padding: 8px 10px; }
   #detail { padding: 0; }
   footer { font-size: 0.6rem; }
   .tip, #detail-side { display: none; }
-  .files { margin-left: 0; }
 }

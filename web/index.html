@@ -9,25 +9,28 @@
 <body>
 <header>
   <h1 id="status">読み込んでいます…(初回は少し時間がかかります)</h1>
-  <div class="bar">
+  <button id="reload" hidden>再読み込み</button>
+  <div class="bar" id="actions">
     <button id="next" class="act" data-fn="step_day" disabled>1日目へ</button>
     <button class="act" data-fn="finish_basho" disabled>場所終了まで</button>
-    <button class="act" data-fn="finish_basho" data-times="6" disabled>1年進める</button>
-    <span class="years">
-      <input id="years" type="number" min="1" max="100" value="10" inputmode="numeric" aria-label="進める年数">
-      <button id="run-years" class="act" disabled>年進める</button>
-    </span>
-    <span class="files">
-      <button id="save" class="act" disabled title="Ctrl+S">保存</button>
-      <button id="save-as" class="act" disabled>名前を付けて保存</button>
-      <button id="load" class="act" disabled title="Ctrl+O">読み込み</button>
-      <button id="new" class="act" disabled>新しい世界</button>
-      <button id="add" class="act" disabled>力士を追加</button>
-      <input id="file" type="file" accept=".json,application/json" hidden>
-    </span>
-    <span id="file-name"></span>
-    <span id="info"></span>
+    <button class="act" data-fn="finish_basho" data-times="6" disabled>1年<span class="wide">進める</span></button>
+    <button id="menu-button" aria-expanded="false" aria-controls="menu">メニュー</button>
+    <div id="menu">
+      <span class="years">
+        <input id="years" type="number" min="1" max="100" value="10" inputmode="numeric" aria-label="進める年数">
+        <button id="run-years" class="act" disabled>年進める</button>
+      </span>
+      <span class="files">
+        <button id="save" class="act" disabled title="Ctrl+S">保存</button>
+        <button id="save-as" class="act" disabled>名前を付けて保存</button>
+        <button id="load" class="act" disabled title="Ctrl+O">読み込み</button>
+        <button id="new" class="act" disabled>新しい世界</button>
+        <button id="add" class="act" disabled>力士を追加</button>
+        <input id="file" type="file" accept=".json,application/json" hidden>
+      </span>
+    </div>
   </div>
+  <div id="notes"><span id="file-name"></span> <span id="info"></span></div>
   <nav id="tabs"></nav>
   <nav id="subtabs"></nav>
   <div id="controls" class="bar"></div>
