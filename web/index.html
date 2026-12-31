@@ -17,6 +17,7 @@
       <button id="save" class="act" disabled>保存</button>
       <button id="load" class="act" disabled>読み込み</button>
       <button id="new" class="act" disabled>新しい世界</button>
+      <button id="add" class="act" disabled>力士を追加</button>
       <input id="file" type="file" accept=".json,application/json" hidden>
     </span>
     <span id="info"></span>
@@ -34,12 +35,25 @@
     <div class="bar">
       <button id="back">← 戻る</button>
       <button id="close">閉じる</button>
+      <button id="edit">編集…</button>
     </div>
     <div id="detail-head"></div>
     <nav id="detail-tabs"></nav>
     <div id="detail-body"></div>
   </div>
 </div>
+<dialog id="editor">
+  <h2 id="editor-title"></h2>
+  <form id="editor-form" novalidate>
+    <div class="fields" id="editor-fields"></div>
+    <p class="hint">※「現在」は場所ごとに「素質」へ向かって成長し、全盛期の2年後から衰えます。</p>
+    <p id="editor-error" role="alert"></p>
+    <div class="bar">
+      <button type="submit">OK</button>
+      <button type="button" id="editor-cancel">キャンセル</button>
+    </div>
+  </form>
+</dialog>
 <dialog id="ask">
   <h2 id="ask-title"></h2>
   <p id="ask-text"></p>

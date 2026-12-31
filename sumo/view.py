@@ -3,7 +3,7 @@
 行は (iid, 値の並び, タグの並び)。列は (id, 見出し, 幅, 寄せ)。
 """
 from . import engine
-from .model import ABIL_JP, ABILS, SANSHO
+from .model import ABIL_JP, ABILS, SANSHO, auto_yomi
 
 # スマホで表の左に寄せて並べる列と幅(ここにない列は、横にスクロールした先に元の順で並ぶ)
 M_BANZUKE = {'rank': 72, 'name': 74, 'w': 26, 'l': 26, 'stars': 206, 'a': 26}
@@ -181,6 +181,66 @@ def current_row(world, r, top, mobile=False):
         r.stars, r.style, int(r.age), round(engine.overall(r)), engine.cond_text(r), engine.injury_text(r),
         r.shusshin, r.yusho or '',
     ), tags)
+
+
+# 力士の編集画面の基本情報の欄 (キー, 見出し)。型と能力の欄は別に持つ
+EDIT_FIELDS = [
+    ('shikona', '四股名'), ('yomi', 'よみ (空欄=自動)'), ('shusshin', '出身'), ('age', '年齢'),
+    ('height', '身長 (cm)'), ('weight', '体重 (kg)'), ('peak_age', '全盛期の年齢'), ('injury', '怪我 (0=なし)'),
+]
+# 数値の欄 {キー: (型, 下限, 上限, エラーに出す名前)}
+EDIT_NUMBERS = {
+    'age': (float, 15, 45, '年齢'), 'height': (int, 150, 230, '身長'), 'weight': (int, 70, 300, '体重'),
+    'peak_age': (float, 20, 40, '全盛期の年齢'), 'injury': (float, 0, 40, '怪我'),
+}
+
+
+def edit_values(r):
+    """編集画面の欄の最初の値(文字列)。能力は '3xxx' が現在、'4xxx' が素質"""
+    values = {'shikona': r.shikona, 'yomi': r.yomi_text(), 'shusshin': r.shusshin, 'age': round(r.age, 1),
+              'height': r.height, 'weight': r.weight, 'peak_age': round(r.peak_age, 1),
+              'injury': round(r.injury, 1), 'style': r.style}
+    for k in ABILS:
+        values[f'3{k}'], values[f'4{k}'] = round(r.cur[k]), round(r.pot[k])
+    return {k: str(v) for k, v in values.items()}
+
+
+def apply_edit(r, values):
+    """編集画面の値を力士に反映する。入力が不正なら ValueError(力士は変えない)"""
+    v = {k: s.strip() for k, s in values.items()}
+    if not v['shikona']:
+        raise ValueError('四股名を入力してください')
+
+    def number(typ, text):
+        try:
+            return typ(float(text))
+        except (ValueError, OverflowError):
+            raise ValueError('数値の欄には数字を入力してください') from None
+    parsed = {}
+    for key, (typ, lo, hi, name) in EDIT_NUMBERS.items():
+        parsed[key] = number(typ, v[key])
+        if not lo <= parsed[key] <= hi:
+            raise ValueError(f'{name}は {lo}〜{hi} の範囲で入力してください')
+    abil = {}
+    for key in v:
+        if key[1:] in ABILS:
+            abil[key] = number(float, v[key])
+            if not 1 <= abil[key] <= 100:
+                raise ValueError('能力は 1〜100 の範囲で入力してください')
+    # よみは、欄を書き換えたときだけ手入力として残す。四股名だけを変えたら新しい名前から作り直す
+    if v['yomi'] != r.yomi_text():
+        r.yomi = '' if v['yomi'] == auto_yomi(v['shikona']) else v['yomi']
+    elif v['shikona'] != r.shikona:
+        r.yomi = ''
+    r.shikona, r.shusshin, r.style = v['shikona'], v['shusshin'], v['style']
+    # 小数部は場所ごとの加齢で変わるため、表示値から動かしたときだけ上書きする
+    for key, value in parsed.items():
+        if value != round(getattr(r, key), 1):
+            setattr(r, key, value)
+    for key, value in abil.items():
+        target = r.cur if key[0] == '3' else r.pot
+        if value != round(target[key[1:]]):
+            target[key[1:]] = value
 
 
 def promotion_question(world, kind, r, recommended):

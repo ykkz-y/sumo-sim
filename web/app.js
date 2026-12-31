@@ -286,7 +286,82 @@ async function renderDetail() {
 $("back").addEventListener("click", () => closeDetail(false));
 $("close").addEventListener("click", () => closeDetail(true));
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && detail.stack.length) closeDetail(false);
+  // 編集の入力欄を Esc で閉じるときは、下の詳細まで閉じない
+  if (e.key === "Escape" && detail.stack.length && !$("editor").open) closeDetail(false);
+});
+
+// ---------------------------------------------------------------- 力士の編集と追加
+
+// 入力欄を出し、OK なら apply(values) で反映する。apply がエラーを返す間は閉じない。
+// 反映したら true、キャンセルなら false
+function editForm({ title, values }, apply) {
+  const field = (key, props = {}) =>
+    el("input", { name: key, value: values[key], autocomplete: "off", ...props });
+  const style = select(meta.styles.map((s) => [s, s]), values.style, () => {});
+  style.name = "style";
+  const basic = meta.editFields.flatMap(([key, label]) =>
+    [el("label", { textContent: label, htmlFor: `f-${key}` }),
+      field(key, { id: `f-${key}`, inputMode: ["shikona", "yomi", "shusshin"].includes(key) ? "text" : "decimal" })]);
+  const abil = meta.abils.flatMap(([key, label]) => [el("span", { textContent: label }),
+    ...[["3", "現在"], ["4", "素質"]].map(([n, kind]) => field(n + key,
+      { type: "number", min: 1, max: 100, ariaLabel: `${label}の${kind}` }))]);
+  $("editor-title").textContent = title;
+  $("editor-error").textContent = "";
+  $("editor-fields").replaceChildren(
+    el("div", { className: "grid basic" }, [...basic, el("span", { textContent: "型" }), style]),
+    el("div", { className: "grid abil" }, [el("span", { textContent: "能力 (1〜100)" }),
+      el("span", { textContent: "現在" }), el("span", { textContent: "素質" }), ...abil]));
+  $("editor").showModal();
+
+  return new Promise((resolve) => {
+    let applied = false;
+    const submit = async (e) => {
+      e.preventDefault();
+      const input = JSON.stringify(Object.fromEntries(new FormData($("editor-form"))));
+      const result = await apply(input);
+      if (result?.error) {
+        $("editor-error").textContent = result.error;
+      } else {
+        applied = true;
+        $("editor").close();
+      }
+    };
+    $("editor-form").addEventListener("submit", submit);
+    $("editor").addEventListener("close", () => {
+      $("editor-form").removeEventListener("submit", submit);
+      resolve(applied);
+    }, { once: true });
+  });
+}
+
+$("editor-cancel").addEventListener("click", () => $("editor").close());
+
+// 世界を書き換えた後の保存状態と画面の更新
+async function edited(note) {
+  dirty = unsaved = true;
+  autosaved = false;
+  note = await autosave(note);
+  await render();
+  $("info").textContent = note;
+}
+
+$("edit").addEventListener("click", async () => {
+  const id = detail.top.id;
+  if (await editForm(await query("edit_form", id), (values) => query("edit_apply", id, values))) {
+    await edited("力士を書き換えました");
+    await renderDetail();
+  }
+});
+
+$("add").addEventListener("click", async () => {
+  const form = await query("add_form");
+  if (form.error) {
+    await ask(form.error, "閉じる", "戻る", { title: "力士を追加" });
+  } else if (await editForm(form, (values) => query("add_apply", values))) {
+    await edited("力士を追加しました");
+  } else {
+    await query("add_cancel");
+  }
 });
 
 // ---------------------------------------------------------------- 保存と読み込み
@@ -397,6 +472,17 @@ async function advanceAsking(fn) {
   return ms;
 }
 
+// 場所が終わっていれば自動保存する。戻り値は画面に出す文(失敗したら note の代わりにその旨)
+async function autosave(note) {
+  try {
+    autosaved = await query("autosave");
+    if (autosaved) unsaved = false;
+    return note;
+  } catch (e) {
+    return `自動保存できませんでした(${e.message})`;
+  }
+}
+
 async function advance(fn, times) {
   setBusy(true);
   try {
@@ -407,13 +493,7 @@ async function advance(fn, times) {
     if (announce) ui.tab = "news"; // 番付発表のニュースを見せる
     dirty = unsaved = true;
     autosaved = false;
-    let note = `計算 ${(ms / 1000).toFixed(2)}秒`;
-    try {
-      autosaved = await query("autosave");
-      if (autosaved) unsaved = false;
-    } catch (e) {
-      note = `自動保存できませんでした(${e.message})`;
-    }
+    const note = await autosave(`計算 ${(ms / 1000).toFixed(2)}秒`);
     await render();
     $("info").textContent = note;
     setBusy(false);

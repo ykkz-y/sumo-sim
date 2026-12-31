@@ -5,10 +5,11 @@
 import json
 
 from sumo import engine, view
-from sumo.model import World
+from sumo.model import ABIL_JP, ABILS, STYLES, World
 
 world = None
 _pending = None  # 諮問で中断している番付編成 (ジェネレーター, 終わった後に続ける操作)
+_new = None  # 追加の入力中の力士
 
 
 def _json(value):
@@ -31,7 +32,8 @@ def meta():
               'yokozuna': view.M_YOKOZUNA, 'era': view.M_ERA, 'ozeki': view.M_OZEKI, 'career': view.M_CAREER,
               'h2h': view.M_H2H, 'meikan': view.M_MEIKAN}
     return _json({'columns': {n: getattr(view, f'{n.upper()}_COLS') for n in names}, 'mobile': mobile,
-                  'eras': list(view.ERAS), 'rankings': list(view.RANKINGS)})
+                  'eras': list(view.ERAS), 'rankings': list(view.RANKINGS), 'editFields': view.EDIT_FIELDS,
+                  'styles': STYLES, 'abils': [[k, ABIL_JP[k]] for k in ABILS]})
 
 
 def new_world():
@@ -85,6 +87,53 @@ def answer(ok):
         return None
     title, message = view.promotion_question(world, kind, r, recommended)
     return _json({'title': title, 'message': message, 'recommended': recommended})
+
+
+def _form(r, title):
+    return _json({'title': title, 'values': view.edit_values(r)})
+
+
+def _apply(r, values_json):
+    """入力を力士に反映する。不正なら {'error': ...}"""
+    try:
+        view.apply_edit(r, json.loads(values_json))
+    except ValueError as e:
+        return _json({'error': str(e)})
+
+
+def edit_form(rid):
+    r = world.rikishi[rid]
+    return _form(r, f'{r.shikona} を編集')
+
+
+def edit_apply(rid, values_json):
+    return _apply(world.rikishi[rid], values_json)
+
+
+def add_form():
+    """追加する力士を作り、入力欄の内容を返す。場所前でなければ {'error': ...}"""
+    global _new
+    if world.day != 0 or world.finished:
+        return _json({'error': '力士の追加は場所前(番付発表後、初日の前)にだけ行えます。'})
+    _new = engine.gen_rikishi(world, 22.0)
+    last = world.active('十両')[-1]
+    return _form(_new, f'力士を追加({last.label()} {last.shikona} と入れ替わります)')
+
+
+def add_apply(values_json):
+    global _new
+    error = _apply(_new, values_json)
+    if not error:
+        engine.add_rikishi(world, _new)
+        _new = None
+    return error
+
+
+def add_cancel():
+    """追加をやめる。仮に取った四股名は空ける"""
+    global _new
+    world.used_names.discard(_new.shikona)
+    _new = None
 
 
 def _status():

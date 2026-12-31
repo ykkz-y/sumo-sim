@@ -8,13 +8,14 @@ from tkinter import filedialog, ttk
 from . import engine
 from .mobile import (ANDROID, MOBILE, OPEN, ChoicePage, Combo, PickPage, TouchScroll, Window, ask_ok, ask_yes_no,
                      go_back, mobile_scale, setup_style, show_message, touch_tree, wrap_label)
-from .model import ABIL_JP, ABILS, STYLES, World, auto_yomi
-from .view import (ABIL_COLS, ANNUAL_COLS, BANZUKE_COLS, BOUTS_COLS, BOUT_COLS, CAREER_COLS, ERAS, ERA_COLS,
-                   H2H_BOUT_COLS, H2H_COLS, MEIKAN_COLS, M_BANZUKE, M_BOUTS, M_CAREER, M_ERA, M_H2H, M_MEIKAN,
-                   M_OZEKI, M_RIK_BOUTS, M_YOKOZUNA, M_YUSHO, OZEKI_COLS, PAST_COLS, RANKINGS, RANKING_COLS,
-                   YOKOZUNA_COLS, YUSHO_COLS, abil_rows, annual_rows, bout_rows, career_bouts, career_rows,
-                   current_row, day_bout_rows, detail_head, era_view, h2h_bouts, h2h_rows, h2h_summary, meikan_rows,
-                   ozeki_rows, past_rows, promotion_question, ranking_rows, yokozuna_rows, yusho_rows)
+from .model import ABIL_JP, ABILS, STYLES, World
+from .view import (ABIL_COLS, ANNUAL_COLS, BANZUKE_COLS, BOUTS_COLS, BOUT_COLS, CAREER_COLS, EDIT_FIELDS, ERAS,
+                   ERA_COLS, H2H_BOUT_COLS, H2H_COLS, MEIKAN_COLS, M_BANZUKE, M_BOUTS, M_CAREER, M_ERA, M_H2H,
+                   M_MEIKAN, M_OZEKI, M_RIK_BOUTS, M_YOKOZUNA, M_YUSHO, OZEKI_COLS, PAST_COLS, RANKINGS, RANKING_COLS,
+                   YOKOZUNA_COLS, YUSHO_COLS, abil_rows, annual_rows, apply_edit, bout_rows, career_bouts,
+                   career_rows, current_row, day_bout_rows, detail_head, edit_values, era_view, h2h_bouts, h2h_rows,
+                   h2h_summary, meikan_rows, ozeki_rows, past_rows, promotion_question, ranking_rows, yokozuna_rows,
+                   yusho_rows)
 
 FONT = ('Yu Gothic UI', 10)
 # 日本語のフォントの候補(上から順に、見つかったものを使う)。
@@ -736,13 +737,11 @@ class EditDialog(Window):
         frm = ttk.Frame(self, padding=12)
         frm.pack()
         self.vars = {}
-        fields = [('shikona', '四股名', r.shikona), ('yomi', 'よみ (空欄=自動)', r.yomi_text()),
-                  ('shusshin', '出身', r.shusshin), ('age', '年齢', round(r.age, 1)),
-                  ('height', '身長 (cm)', r.height), ('weight', '体重 (kg)', r.weight),
-                  ('peak_age', '全盛期の年齢', round(r.peak_age, 1)), ('injury', '怪我 (0=なし)', round(r.injury, 1))]
+        values = edit_values(r)
+        fields = [(key, label, values[key]) for key, label in EDIT_FIELDS]
         for i, (key, label, value) in enumerate(fields):
             ttk.Label(frm, text=label).grid(row=i, column=0, sticky='w', pady=2)
-            self.vars[key] = tk.StringVar(value=str(value))
+            self.vars[key] = tk.StringVar(value=value)
             ttk.Entry(frm, textvariable=self.vars[key], width=14).grid(row=i, column=1, sticky='w', padx=6)
         row = len(fields)
         ttk.Label(frm, text='型').grid(row=row, column=0, sticky='w', pady=2)
@@ -758,8 +757,8 @@ class EditDialog(Window):
         ttk.Label(frm, text='素質').grid(row=top, column=left + 2)
         for i, k in enumerate(ABILS, start=top + 1):
             ttk.Label(frm, text=ABIL_JP[k]).grid(row=i, column=left, sticky='w', padx=(pad, 6))
-            for col, src in ((3, r.cur), (4, r.pot)):
-                v = self.vars[f'{col}{k}'] = tk.StringVar(value=str(round(src[k])))
+            for col in (3, 4):
+                v = self.vars[f'{col}{k}'] = tk.StringVar(value=values[f'{col}{k}'])
                 ttk.Spinbox(frm, from_=1, to=100, textvariable=v, width=5).grid(
                     row=i, column=left + col - 2, padx=3, pady=1 if MOBILE else 0)
         ttk.Label(frm, text='※「現在」は場所ごとに「素質」へ向かって成長し、\n   全盛期の2年後から衰えます。',
@@ -776,45 +775,11 @@ class EditDialog(Window):
         self.wait_window()
 
     def apply(self):
-        v = {k: var.get().strip() for k, var in self.vars.items()}
         try:
-            if not v['shikona']:
-                raise ValueError('四股名を入力してください')
-            nums = {
-                'age': (float, 15, 45), 'height': (int, 150, 230), 'weight': (int, 70, 300),
-                'peak_age': (float, 20, 40), 'injury': (float, 0, 40),
-            }
-            parsed = {}
-            for key, (typ, lo, hi) in nums.items():
-                parsed[key] = typ(float(v[key]))
-                if not lo <= parsed[key] <= hi:
-                    name = {'age': '年齢', 'height': '身長', 'weight': '体重', 'peak_age': '全盛期の年齢',
-                            'injury': '怪我'}[key]
-                    raise ValueError(f'{name}は {lo}〜{hi} の範囲で入力してください')
-            abil = {}
-            for key in v:
-                if key[1:] in ABILS:
-                    abil[key] = float(v[key])
-                    if not 1 <= abil[key] <= 100:
-                        raise ValueError('能力は 1〜100 の範囲で入力してください')
+            apply_edit(self.r, {k: var.get() for k, var in self.vars.items()})
         except ValueError as e:
             show_message(self, '入力エラー', str(e), error=True)
             return
-        r = self.r
-        # よみは、欄を書き換えたときだけ手入力として残す。四股名だけを変えたら新しい名前から作り直す
-        if v['yomi'] != r.yomi_text():
-            r.yomi = '' if v['yomi'] == auto_yomi(v['shikona']) else v['yomi']
-        elif v['shikona'] != r.shikona:
-            r.yomi = ''
-        r.shikona, r.shusshin, r.style = v['shikona'], v['shusshin'], v['style']
-        # 小数部は場所ごとの加齢で変わるため、表示値から動かしたときだけ上書きする
-        for key, value in parsed.items():
-            if value != round(getattr(r, key), 1):
-                setattr(r, key, value)
-        for key, value in abil.items():
-            target = r.cur if key[0] == '3' else r.pot
-            if value != round(target[key[1:]]):
-                target[key[1:]] = value
         self.ok = True
         self.destroy()
 
