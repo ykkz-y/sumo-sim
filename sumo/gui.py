@@ -13,8 +13,8 @@ from .view import (ABIL_COLS, ANNUAL_COLS, BANZUKE_COLS, BOUTS_COLS, BOUT_COLS, 
                    H2H_BOUT_COLS, H2H_COLS, MEIKAN_COLS, M_BANZUKE, M_BOUTS, M_CAREER, M_ERA, M_H2H, M_MEIKAN,
                    M_OZEKI, M_RIK_BOUTS, M_YOKOZUNA, M_YUSHO, OZEKI_COLS, PAST_COLS, RANKINGS, RANKING_COLS,
                    YOKOZUNA_COLS, YUSHO_COLS, abil_rows, annual_rows, bout_rows, career_bouts, career_rows,
-                   current_row, day_bout_rows, detail_head, era_view, h2h_bouts, h2h_rows, h2h_summary, jun_text,
-                   meikan_rows, ozeki_rows, past_rows, ranking_rows, record_text, yokozuna_rows, yusho_rows)
+                   current_row, day_bout_rows, detail_head, era_view, h2h_bouts, h2h_rows, h2h_summary, meikan_rows,
+                   ozeki_rows, past_rows, promotion_question, ranking_rows, yokozuna_rows, yusho_rows)
 
 FONT = ('Yu Gothic UI', 10)
 # 日本語のフォントの候補(上から順に、見つかったものを使う)。
@@ -474,16 +474,7 @@ class App(tk.Tk):
 
     def ask_promotion(self, kind, r, recommended):
         """大関・横綱の昇進候補についてユーザーに諮る"""
-        n = 2 if kind == '横綱' else 3
-        es = r.career[-n:]
-        lines = [f'  {self.world.basho_name(e["b"])}  {e["label"]}  {record_text(e["w"], e["l"], e["a"])}'
-                 + (' 優勝' if e['yusho'] else f' {jun_text(self.world, e)}' if e['jun'] else '') for e in es]
-        guide = '2場所連続優勝またはそれに準ずる成績' if kind == '横綱' else '三役で直近3場所33勝(直近10勝以上)'
-        msg = (f'{r.shikona}の{kind}昇進について諮問します。\n\n' + '\n'.join(lines)
-               + f'\n\n直近{n}場所 計{sum(e["w"] for e in es)}勝\n目安: {guide}\n'
-               + ('→ 目安を満たしています' if recommended else '→ 目安にわずかに届きません')
-               + f'\n\n{kind}に昇進させますか?')
-        title = '横綱審議委員会' if kind == '横綱' else '大関昇進の諮問'
+        title, msg = promotion_question(self.world, kind, r, recommended)
         return ask_yes_no(self, title, msg, 'yes' if recommended else 'no')
 
     def run_years(self):

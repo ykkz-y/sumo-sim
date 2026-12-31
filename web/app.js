@@ -295,14 +295,26 @@ let dirty = false; // ファイルに保存していない進行がある(破棄
 let unsaved = false; // 自動保存にもファイルにも残っていない(ページを閉じる前に確かめる)
 let autosaved = false; // 今の状態が自動保存されている
 
-function ask(text, yes, no) {
+// 画面内の確認。focus は最初に選んでおく側。required なら答えるまで閉じない(Esc で閉じても開き直す)
+function ask(text, yes, no, { title = "", focus = "yes", required = false } = {}) {
+  $("ask-title").textContent = title;
   $("ask-text").textContent = text;
   $("ask-yes").textContent = yes;
   $("ask-no").textContent = no;
-  $("ask").returnValue = "no";
-  $("ask").showModal();
-  return new Promise((resolve) =>
-    $("ask").addEventListener("close", () => resolve($("ask").returnValue === "yes"), { once: true }));
+  const open = () => {
+    $("ask").returnValue = "";
+    $("ask").showModal();
+    $(`ask-${focus}`).focus();
+  };
+  return new Promise((resolve) => {
+    const onClose = () => {
+      if (required && !$("ask").returnValue) return open();
+      $("ask").removeEventListener("close", onClose);
+      resolve($("ask").returnValue === "yes");
+    };
+    $("ask").addEventListener("close", onClose);
+    open();
+  });
 }
 
 const confirmDiscard = async () =>
@@ -371,11 +383,26 @@ addEventListener("beforeunload", (e) => {
 
 // ---------------------------------------------------------------- 進行
 
+// 1場所ぶんまでの進行。番付発表で昇進候補が出たら諮問する。戻り値は計算にかかった時間(答えを待つ時間は除く)
+async function advanceAsking(fn) {
+  let { result: question, ms } = await call("start", [fn]);
+  while (question) {
+    const q = question; // worker.js が JSON を読み取ったあとの値
+    const ok = await ask(q.message, "昇進させる", "見送る",
+      { title: q.title, focus: q.recommended ? "yes" : "no", required: true });
+    const next = await call("answer", [ok]);
+    question = next.result;
+    ms += next.ms;
+  }
+  return ms;
+}
+
 async function advance(fn, times) {
   setBusy(true);
   try {
     const announce = fn === "step_day" && $("next").textContent === "番付発表へ";
-    const { ms } = await call(fn, [], times);
+    // 何年もまとめて進めるときは諮問せず、目安どおりに決める
+    const ms = times > 1 ? (await call(fn, [], times)).ms : await advanceAsking(fn);
     ui.day = null;
     if (announce) ui.tab = "news"; // 番付発表のニュースを見せる
     dirty = unsaved = true;

@@ -8,6 +8,7 @@ from sumo import engine, view
 from sumo.model import World
 
 world = None
+_pending = None  # 諮問で中断している番付編成 (ジェネレーター, 終わった後に続ける操作)
 
 
 def _json(value):
@@ -59,6 +60,31 @@ def step_day():
 
 def finish_basho():
     engine.finish_current_basho(world)
+
+
+def start(action):
+    """action ('step_day' か 'finish_basho') を、昇進を諮問しながら行う。
+    諮問があれば中断して質問を返し、answer で答えると続ける。終わったら None"""
+    global _pending
+    if not world.finished:  # 番付発表を伴わないので、諮問はない
+        globals()[action]()
+        return None
+    _pending = engine.next_basho_steps(world, True), action
+    return answer(None)
+
+
+def answer(ok):
+    global _pending
+    steps, action = _pending
+    try:
+        kind, r, recommended = steps.send(ok)
+    except StopIteration:
+        _pending = None
+        if action == 'finish_basho':  # 番付発表の後、新しい場所を千秋楽まで
+            engine.finish_current_basho(world)
+        return None
+    title, message = view.promotion_question(world, kind, r, recommended)
+    return _json({'title': title, 'message': message, 'recommended': recommended})
 
 
 def _status():

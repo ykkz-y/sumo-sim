@@ -183,6 +183,20 @@ def current_row(world, r, top, mobile=False):
     ), tags)
 
 
+def promotion_question(world, kind, r, recommended):
+    """大関・横綱の昇進の諮問の (題名, 本文)"""
+    n = 2 if kind == '横綱' else 3
+    es = r.career[-n:]
+    lines = [f'  {world.basho_name(e["b"])}  {e["label"]}  {record_text(e["w"], e["l"], e["a"])}'
+             + (' 優勝' if e['yusho'] else f' {jun_text(world, e)}' if e['jun'] else '') for e in es]
+    guide = '2場所連続優勝またはそれに準ずる成績' if kind == '横綱' else '三役で直近3場所33勝(直近10勝以上)'
+    msg = (f'{r.shikona}の{kind}昇進について諮問します。\n\n' + '\n'.join(lines)
+           + f'\n\n直近{n}場所 計{sum(e["w"] for e in es)}勝\n目安: {guide}\n'
+           + ('→ 目安を満たしています' if recommended else '→ 目安にわずかに届きません')
+           + f'\n\n{kind}に昇進させますか?')
+    return '横綱審議委員会' if kind == '横綱' else '大関昇進の諮問', msg
+
+
 def state_text(world, r):
     if r.active:
         return r.label()

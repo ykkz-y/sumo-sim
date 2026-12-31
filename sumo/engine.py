@@ -868,9 +868,20 @@ def ozeki_32(r):
     return es[-1]['yusho'] or all(e['rank'] == '関脇' for e in es)
 
 
-def make_banzuke(world, news, decide=None):
-    """decide(kind, r, recommended) -> bool を渡すと昇進候補ごとに判断を仰ぐ。
-    None なら目安を満たした場合のみ昇進させる。"""
+def _drive(steps, decide):
+    """番付編成を最後まで進める。途中の諮問には decide で答える"""
+    try:
+        question = next(steps)
+        while True:
+            question = steps.send(decide(*question))
+    except StopIteration:
+        pass
+
+
+def banzuke_steps(world, news, ask):
+    """番付を編成するジェネレーター。ask なら昇進候補ごとに (kind, r, recommended) を yield して中断し、
+    send で返した bool を答えとして再開する。ask でなければ中断せず、目安を満たした場合のみ昇進させる。
+    画面側が答えを待ってから続けられるようにするため、コールバックではなくこの形にしている。"""
     rng = world.rng
     act = world.active()
     old_key = {r.id: r.key() for r in act}
@@ -886,18 +897,18 @@ def make_banzuke(world, news, decide=None):
     def consult(kind, r, status):
         if status is None:
             return False
-        if decide is not None:
-            ok = decide(kind, r, status == 'standard')
+        if ask:
+            ok = yield (kind, r, status == 'standard')
         else:  # 諮問しないときは目安どおり。32勝は現実の判断にならって一部を昇進させる
             ok = status == 'standard' or (kind == '大関' and ozeki_32(r))
-        if not ok and decide is not None:
+        if not ok and ask:
             news.append(f'{kind}昇進見送り: {r.shikona}')
         return ok
 
     yokozuna = by_result(r for r in act if r.rank == '横綱')
     ozeki, demoted, new_yokozuna, new_ozeki = [], [], [], []
     for r in (r for r in act if r.rank == '大関'):
-        if consult('横綱', r, yokozuna_status(r)):
+        if (yield from consult('横綱', r, yokozuna_status(r))):
             new_yokozuna.append(r)
             r.kadoban = False
             news.append(f'新横綱: {r.shikona}')
@@ -919,7 +930,7 @@ def make_banzuke(world, news, decide=None):
                 new_ozeki.append(r)
                 news.append(f'大関復帰: {r.shikona}')
                 continue
-        if consult('大関', r, ozeki_status(r)):
+        if (yield from consult('大関', r, ozeki_status(r))):
             new_ozeki.append(r)
             news.append(f'新大関: {r.shikona}')
         elif r.rank == '関脇':
@@ -1065,9 +1076,16 @@ def start_basho(world):
 
 
 def next_basho(world, decide=None):
+    """番付発表をして次の場所へ。decide(kind, r, recommended) -> bool を渡すと昇進候補ごとに判断を仰ぐ"""
+    _drive(next_basho_steps(world, decide is not None), decide)
+
+
+def next_basho_steps(world, ask):
+    """next_basho を、諮問のたびに中断できる形にしたもの(banzuke_steps を参照)。
+    中断している間の世界は編成の途中なので、保存や進行をしてはいけない"""
     news = []
     decide_retirements(world, news)
-    make_banzuke(world, news, decide)
+    yield from banzuke_steps(world, news, ask)
     world.basho_index += 1
     for r in world.active():
         if r.career:
