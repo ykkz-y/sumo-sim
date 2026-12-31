@@ -761,7 +761,7 @@ class EditDialog(Window):
                 v = self.vars[f'{col}{k}'] = tk.StringVar(value=values[f'{col}{k}'])
                 ttk.Spinbox(frm, from_=1, to=100, textvariable=v, width=5).grid(
                     row=i, column=left + col - 2, padx=3, pady=1 if MOBILE else 0)
-        ttk.Label(frm, text='※「現在」は場所ごとに「素質」へ向かって成長し、\n   全盛期の2年後から衰えます。',
+        ttk.Label(frm, text='※「現在」は場所ごとに「素質」へ向かって成長し、\n   全盛期の3年後から衰えます。',
                   foreground='#555555').grid(row=top + len(ABILS) + 1 if MOBILE else row, column=left, columnspan=3,
                                              sticky='w', padx=(pad, 0))
         btns = ttk.Frame(frm)
