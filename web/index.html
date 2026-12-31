@@ -13,6 +13,10 @@
     <button id="next" class="act" data-fn="step_day" disabled>1日目へ</button>
     <button class="act" data-fn="finish_basho" disabled>場所終了まで</button>
     <button class="act" data-fn="finish_basho" data-times="6" disabled>1年進める</button>
+    <span class="years">
+      <input id="years" type="number" min="1" max="100" value="10" inputmode="numeric" aria-label="進める年数">
+      <button id="run-years" class="act" disabled>年進める</button>
+    </span>
     <span class="files">
       <button id="save" class="act" disabled>保存</button>
       <button id="load" class="act" disabled>読み込み</button>

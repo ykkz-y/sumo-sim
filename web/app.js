@@ -525,5 +525,13 @@ async function start(loadedAt) {
   narrow.addEventListener("change", () => render());
 }
 
+// PC 版と同じく 1〜100 年に収める。空や数字以外なら何もしない
+$("run-years").addEventListener("click", () => {
+  const years = Math.trunc($("years").valueAsNumber);
+  if (Number.isNaN(years)) return;
+  $("years").value = Math.max(1, Math.min(100, years));
+  advance("finish_basho", Number($("years").value) * 6);
+});
+
 document.querySelectorAll("button[data-fn]").forEach((b) =>
   b.addEventListener("click", () => advance(b.dataset.fn, Number(b.dataset.times || 1))));
