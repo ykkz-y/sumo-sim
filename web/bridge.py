@@ -179,7 +179,8 @@ def _records(ui):
         return {'rows': _rows(view.yokozuna_rows(w))}
     if sub == 'era':
         text, rows = view.era_view(w, ui['era'])
-        return {'text': text, 'rows': _rows(rows)}
+        # done は終わった場所の数。今の場所から始まる期間は、番付がまだ「過去の番付」に無い
+        return {'text': text, 'rows': _rows(rows), 'done': len(w.history)}
     if sub == 'ozeki':
         return {'rows': _rows(view.ozeki_rows(w), lambda iid: int(iid.split(':')[0]))}
     if sub == 'annual':

@@ -103,7 +103,7 @@ async function handle({ id, fn, args = [], times = 1 }) {
     } else {
       for (let i = 1; i <= times; i++) {
         result = bridge[fn](...args);
-        if (i < times) postMessage({ type: "progress", done: i, times });
+        if (i < times) postMessage({ type: "progress", done: i, times, name: JSON.parse(bridge.save_info()).name });
       }
       result &&= JSON.parse(result);
     }

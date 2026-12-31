@@ -22,7 +22,7 @@ worker.onmessage = ({ data }) => {
   if (data.type === "ready") {
     start(performance.now()).catch((e) => showError(e.message));
   } else if (data.type === "progress") {
-    $("status").textContent = `進行中… ${data.done}/${data.times}場所`;
+    $("status").textContent = `進行中… ${data.done}/${data.times}場所 (${data.name})`;
   } else if (data.type === "error") {
     showError(data.message);
   } else {
@@ -97,6 +97,36 @@ function select(choices, value, onChange) {
   return box;
 }
 
+// ダイアログを出し、押したボタンの value を返す。Esc で閉じたら ""(required なら開き直す)。
+// close イベントは次の描画まで届かないことがあるので、ボタンの結果は押した時点で返す
+function runDialog(dialog, { focus, required = false } = {}) {
+  const form = dialog.querySelector("form");
+  return new Promise((resolve) => {
+    const open = () => {
+      dialog.showModal();
+      focus?.focus();
+    };
+    const finish = (value) => {
+      form.removeEventListener("submit", onSubmit);
+      dialog.removeEventListener("close", onClose);
+      resolve(value);
+    };
+    const onSubmit = (e) => {
+      e.preventDefault();
+      dialog.close();
+      finish(e.submitter?.value ?? "");
+    };
+    const onClose = () => {
+      if (dialog.open) return; // 前に出したときの通知が遅れて届いた
+      if (required) open();
+      else finish("");
+    };
+    form.addEventListener("submit", onSubmit);
+    dialog.addEventListener("close", onClose);
+    open();
+  });
+}
+
 function tabButtons(items, current, onSelect) {
   return items.map(([key, title]) => {
     const b = el("button", { textContent: title });
@@ -124,6 +154,13 @@ function setBusy(busy) {
   document.querySelectorAll("button.act").forEach((b) => (b.disabled = busy));
 }
 
+// ファイル名と、ファイルに保存していない印(*)。PC 版の題名と同じ
+function showFileName() {
+  const name = `${fileName ?? "未保存"}${dirty ? " *" : ""}`;
+  $("file-name").textContent = name;
+  document.title = `大相撲シミュレーター - ${name}`;
+}
+
 // 画面を作り直す。keepControls なら絞り込みなどの操作欄は残す(入力中の欄を作り直さないため)
 async function render(keepControls = false) {
   const count = ++renderCount;
@@ -131,6 +168,7 @@ async function render(keepControls = false) {
   if (count !== renderCount) return; // 後から頼んだ分が先
   $("status").textContent = data.status + (autosaved ? " [自動保存済]" : "");
   $("next").textContent = data.next;
+  showFileName();
   $("tabs").replaceChildren(...tabButtons(TABS, ui.tab, (tab) => change({ tab })));
   $("subtabs").replaceChildren(...(ui.tab === "records"
     ? tabButtons(RECORDS, ui.sub, (sub) => change({ sub })) : []));
@@ -145,6 +183,9 @@ function change(patch, keepControls = false) {
   render(keepControls).catch((e) => showError(e.message));
 }
 
+// 操作の説明(PC 版と同じく、狭い画面では出さない)
+const tip = (text) => el("span", { className: "tip", textContent: text });
+
 function controls(data) {
   if (ui.tab === "bouts") {
     const radio = (mode, text) => {
@@ -157,12 +198,17 @@ function controls(data) {
     return [
       radio("day", "日別"),
       select(days, data.day || "", (v) => change({ day: Number(v), boutMode: "day" })),
+      tip("の取組(下ほど後半、最後が結びの一番)"),
       radio("rikishi", "力士別"),
       select(data.choices, data.rikishi, (v) => change({ rikishi: Number(v), boutMode: "rikishi" })),
+      tip("の15日間"),
     ];
   }
   if (ui.tab === "records") {
-    if (ui.sub === "era") return [select(meta.eras.map((n) => [n, n]), ui.era, (era) => change({ era }))];
+    if (ui.sub === "era") {
+      return [select(meta.eras.map((n) => [n, n]), ui.era, (era) => change({ era })),
+        tip("(行を選ぶと、その期間の最初の場所の番付へ)")];
+    }
     if (ui.sub === "ranking") {
       return [select(meta.rankings.map((n) => [n, n]), ui.ranking, (ranking) => change({ ranking }))];
     }
@@ -173,7 +219,8 @@ function controls(data) {
     input.addEventListener("input", () => change({ filter: input.value }, true));
     const check = el("input", { type: "checkbox", checked: ui.retired });
     check.addEventListener("change", () => change({ retired: check.checked }, true));
-    return [el("label", {}, ["絞り込み ", input]), el("label", {}, [check, "引退力士も表示"])];
+    return [el("label", {}, ["絞り込み ", input]), el("label", {}, [check, "引退力士も表示"]),
+      tip("(行を選ぶと詳細・編集)")];
   }
   return [];
 }
@@ -196,7 +243,12 @@ function content(data) {
   }
   if (ui.sub === "era") {
     // 期間の最初の場所を「過去の番付」で開く
-    return makeTable("era", data.rows, { onRow: (row) => change({ sub: "past", past: Number(row.id.slice(1)) }) });
+    return makeTable("era", data.rows, {
+      onRow: (row) => {
+        const basho = Number(row.id.slice(1));
+        if (basho < data.done) change({ sub: "past", past: basho });
+      },
+    });
   }
   return makeTable(ui.sub, data.rows, { onRow: open });
 }
@@ -210,6 +262,9 @@ const detail = {
 
 async function openDetail(id) {
   detail.stack.push({ id, tab: "career", career: null, sort: { col: "n", desc: true }, opponent: null });
+  // 長い計算の途中は中身が届くまで待つので、前の力士の内容は消しておく
+  ["detail-head", "detail-tabs", "detail-side", "detail-body"].forEach((n) => $(n).replaceChildren());
+  $("detail-head").textContent = "読み込み中…";
   $("detail").hidden = false;
   await renderDetail();
 }
@@ -228,8 +283,11 @@ function split(upper, head, lower) {
 
 async function renderDetail() {
   const state = detail.top;
+  if (!state) return; // 編集の反映を待つ間に閉じた
   const data = await query("detail", state.id);
   const open = (row) => row.open !== null && openDetail(row.open);
+  // 広い画面では PC 版と同じく能力を左に出し続けるので、タブにはしない
+  if (!narrow.matches && state.tab === "abil") state.tab = "career";
   let body;
   if (state.tab === "abil") {
     body = [el("div", { className: "upper" }, [makeTable("abil", data.abil)])];
@@ -270,9 +328,10 @@ async function renderDetail() {
   if (state !== detail.top) return; // 読み込んでいる間に閉じた・移った
   const scroll = [...$("detail-body").querySelectorAll(".upper, .lower")].map((n) => [n.scrollTop, n.scrollLeft]);
   $("detail-head").textContent = data.head;
-  $("detail-tabs").replaceChildren(...tabButtons(
-    [["career", "場所別成績"], ["h2h", "対戦成績"], ["abil", "能力"]], state.tab,
-    (tab) => { state.tab = tab; renderDetail(); }));
+  const tabs = [["career", "場所別成績"], ["h2h", "対戦成績"]];
+  if (narrow.matches) tabs.push(["abil", "能力"]);
+  $("detail-tabs").replaceChildren(...tabButtons(tabs, state.tab, (tab) => { state.tab = tab; renderDetail(); }));
+  $("detail-side").replaceChildren(...(narrow.matches ? [] : [makeTable("abil", data.abil)]));
   const same = $("detail-body").dataset.key === `${state.id}/${state.tab}`;
   $("detail-body").dataset.key = `${state.id}/${state.tab}`;
   $("detail-body").replaceChildren(...body);
@@ -314,27 +373,35 @@ function editForm({ title, values }, apply) {
   $("editor").showModal();
 
   return new Promise((resolve) => {
-    let applied = false;
-    const submit = async (e) => {
+    let applying = false;
+    const finish = (applied) => {
+      $("editor-form").removeEventListener("submit", onSubmit);
+      $("editor-cancel").removeEventListener("click", onCancel);
+      $("editor").removeEventListener("close", onClose);
+      $("editor").close();
+      resolve(applied);
+    };
+    const onSubmit = async (e) => {
       e.preventDefault();
+      if (applying) return; // 続けて押しても1回だけ反映する
+      applying = true;
       const input = JSON.stringify(Object.fromEntries(new FormData($("editor-form"))));
       const result = await apply(input);
-      if (result?.error) {
-        $("editor-error").textContent = result.error;
-      } else {
-        applied = true;
-        $("editor").close();
-      }
+      applying = false;
+      if (result?.error) $("editor-error").textContent = result.error;
+      else finish(true);
     };
-    $("editor-form").addEventListener("submit", submit);
-    $("editor").addEventListener("close", () => {
-      $("editor-form").removeEventListener("submit", submit);
-      resolve(applied);
-    }, { once: true });
+    const onCancel = () => {
+      if (!applying) finish(false);
+    };
+    const onClose = () => {
+      if (!$("editor").open && !applying) finish(false); // Esc で閉じた
+    };
+    $("editor-form").addEventListener("submit", onSubmit);
+    $("editor-cancel").addEventListener("click", onCancel);
+    $("editor").addEventListener("close", onClose);
   });
 }
-
-$("editor-cancel").addEventListener("click", () => $("editor").close());
 
 // 世界を書き換えた後の保存状態と画面の更新
 async function edited(note) {
@@ -369,27 +436,16 @@ $("add").addEventListener("click", async () => {
 let dirty = false; // ファイルに保存していない進行がある(破棄する前に確かめる)
 let unsaved = false; // 自動保存にもファイルにも残っていない(ページを閉じる前に確かめる)
 let autosaved = false; // 今の状態が自動保存されている
+let fileName = null; // 開いているか保存したセーブデータの名前
+let fileHandle = null; // そのファイルに直接書き込めるときの参照
 
-// 画面内の確認。focus は最初に選んでおく側。required なら答えるまで閉じない(Esc で閉じても開き直す)
-function ask(text, yes, no, { title = "", focus = "yes", required = false } = {}) {
+// 画面内の確認。focus は最初に選んでおく側。required なら答えるまで閉じない
+async function ask(text, yes, no, { title = "", focus = "yes", required = false } = {}) {
   $("ask-title").textContent = title;
   $("ask-text").textContent = text;
   $("ask-yes").textContent = yes;
   $("ask-no").textContent = no;
-  const open = () => {
-    $("ask").returnValue = "";
-    $("ask").showModal();
-    $(`ask-${focus}`).focus();
-  };
-  return new Promise((resolve) => {
-    const onClose = () => {
-      if (required && !$("ask").returnValue) return open();
-      $("ask").removeEventListener("close", onClose);
-      resolve($("ask").returnValue === "yes");
-    };
-    $("ask").addEventListener("close", onClose);
-    open();
-  });
+  return await runDialog($("ask"), { focus: $(`ask-${focus}`), required }) === "yes";
 }
 
 const confirmDiscard = async () =>
@@ -413,40 +469,140 @@ async function fileAction(label, action) {
     await action();
   } catch (e) {
     $("info").textContent = "";
-    await ask(`${label}に失敗しました。\n${e.message}`, "閉じる", "戻る");
+    await fileError(label, e);
   }
   setBusy(false);
 }
 
-$("save").addEventListener("click", () => fileAction("保存", async () => {
-  const blob = await query("export");
-  const stamp = new Date().toLocaleString("sv-SE").replace(/\D/g, ""); // YYYYMMDDHHMMSS
-  const link = el("a", { href: URL.createObjectURL(blob), download: `sumo_save_${stamp}.json` });
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(link.href), 60_000);
-  dirty = unsaved = false;
-  $("info").textContent = `${link.download} を保存しました`;
-}));
+// ファイルを直接読み書きできるブラウザ(PC の Chrome と Edge)では PC 版と同じように上書き保存する。
+// それ以外では、読み込みはファイル選択、保存はダウンロードになる
+const canPick = () => "showSaveFilePicker" in window;
+const FILE_TYPES = [{ description: "セーブデータ", accept: { "application/json": [".json"] } }];
 
-$("load").addEventListener("click", async () => {
-  if (await confirmDiscard()) $("file").click();
-});
+function defaultName() {
+  const stamp = new Date().toLocaleString("sv-SE").replace(/\D/g, ""); // YYYYMMDDHHMMSS
+  return `sumo_save_${stamp}.json`;
+}
+
+// ファイルの選択画面を出す。取り消されたら null
+async function pick(show) {
+  try {
+    return await show();
+  } catch (e) {
+    if (e.name === "AbortError") return null;
+    throw e;
+  }
+}
+
+async function askName(value) {
+  $("namer-input").value = value;
+  const answer = runDialog($("namer"), { focus: $("namer-input") });
+  $("namer-input").select();
+  if (await answer !== "ok") return null;
+  const name = $("namer-input").value.trim();
+  return !name || name.toLowerCase().endsWith(".json") ? name : `${name}.json`;
+}
+
+const fileError = (label, e) => ask(`${label}に失敗しました。\n${e.message}`, "閉じる", "戻る");
+
+// asNew なら名前を付けて保存。そうでなければ、開いているファイルに上書きする
+async function save(asNew) {
+  let handle = fileHandle;
+  let name = fileName;
+  setBusy(true); // 選択画面や許可を待つ間に、進めたり保存を重ねたりできないようにする
+  try {
+    // 選択画面と書き込みの許可は、押した直後でないと出せないので、世界の書き出しより先に済ませる
+    if (asNew || !name) {
+      if (canPick()) {
+        handle = await pick(() => showSaveFilePicker({ suggestedName: name ?? defaultName(), types: FILE_TYPES }));
+        name = handle?.name;
+      } else {
+        handle = null;
+        name = await askName(name ?? defaultName());
+      }
+      if (!name) {
+        setBusy(false);
+        return;
+      }
+    } else if (handle && await handle.requestPermission({ mode: "readwrite" }) !== "granted") {
+      throw new Error("ファイルへの書き込みが許可されませんでした");
+    }
+  } catch (e) {
+    await fileError("保存", e);
+    setBusy(false);
+    return;
+  }
+  await fileAction("保存", async () => {
+    const blob = await query("export");
+    if (handle) {
+      const out = await handle.createWritable();
+      await out.write(blob);
+      await out.close();
+    } else {
+      const link = el("a", { href: URL.createObjectURL(blob), download: name });
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 60_000);
+    }
+    [fileHandle, fileName] = [handle, name];
+    dirty = unsaved = false;
+    showFileName();
+    $("info").textContent = `${name} を保存しました`;
+  });
+}
+
+function importFile(file, handle) {
+  return fileAction("読み込み", async () => {
+    await query("import", file);
+    [fileHandle, fileName] = [handle, file.name];
+    autosaved = false;
+    await replaced(`${file.name} を読み込みました`);
+  });
+}
+
+async function openFile() {
+  if (!await confirmDiscard()) return;
+  if (!canPick()) {
+    $("file").click();
+    return;
+  }
+  let handle;
+  let file;
+  setBusy(true);
+  try {
+    handle = await pick(async () => (await showOpenFilePicker({ types: FILE_TYPES }))[0]);
+    file = await handle?.getFile();
+  } catch (e) {
+    await fileError("読み込み", e);
+  }
+  if (file) await importFile(file, handle);
+  else setBusy(false);
+}
+
+$("save").addEventListener("click", () => save(false));
+$("save-as").addEventListener("click", () => save(true));
+$("load").addEventListener("click", openFile);
 
 $("file").addEventListener("change", () => {
   const file = $("file").files[0];
   $("file").value = ""; // 同じファイルをもう一度選べるようにする
-  if (!file) return;
-  fileAction("読み込み", async () => {
-    await query("import", file);
-    autosaved = false;
-    await replaced(`${file.name} を読み込みました`);
-  });
+  if (file) importFile(file, null);
+});
+
+// Ctrl+S で保存、Ctrl+O で読み込み(Mac は ⌘)。ブラウザの「ページを保存」などは出さない
+document.addEventListener("keydown", (e) => {
+  const key = e.key.toLowerCase();
+  if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || (key !== "s" && key !== "o")) return;
+  e.preventDefault();
+  if (e.repeat || $("save").disabled || detail.stack.length || document.querySelector("dialog[open]")) return;
+  if (key === "s") save(false);
+  else openFile();
 });
 
 $("new").addEventListener("click", async () => {
   if (!await confirmDiscard()) return;
   fileAction("作成", async () => {
     await query("new_world");
+    [fileHandle, fileName] = [null, null];
     autosaved = false;
     await replaced("新しい世界を始めました");
   });
@@ -522,7 +678,10 @@ async function start(loadedAt) {
   await render();
   $("info").textContent = note;
   setBusy(false);
-  narrow.addEventListener("change", () => render());
+  narrow.addEventListener("change", () => {
+    render();
+    if (detail.top) renderDetail();
+  });
 }
 
 // PC 版と同じく 1〜100 年に収める。空や数字以外なら何もしない
