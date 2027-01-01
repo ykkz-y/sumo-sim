@@ -1,5 +1,10 @@
 # 引継ぎ
 
+- 状態: 返事待ち
+- 次にやること: Android の実機で動作を確かめる
+- 返事待ち: Android の実機(Pydroid 3)で main.py を確かめてほしい
+- 更新日: 2027-01-01
+
 次に作業する Claude に向けた文書。仕組みは `docs/DESIGN.md`、シミュレーションの数値は `docs/spec.md`、使い方は `README.md` にある。
 
 ## いまの状態
