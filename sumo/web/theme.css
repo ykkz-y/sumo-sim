@@ -1,16 +1,43 @@
-/* 色と、題材の部品の見た目(題材ファイル) */
+/* 色と、題材の部品の見た目(題材ファイル)。style.css の後に読み、共通の見た目を上書きする */
 :root {
-  --bg: #f3f2ed; --panel: #fff; --text: #1b1e24; --muted: #5e646d; --line: #dddad0; --rule: #4a2f55; --head: #ebe9e1; --hover: #f2f0e7;
-  --action: #5a3468; --action-text: #fff; --mast: #3a2145; --mast-text: #f5f2f7; --current: #e2a04a; --link: #6a3d8a; --focus: #7b4fa0;
-  --win: #fbf0cc; --good: #27704a; --bad: #b23a2e; --score: #a8481f; --notice: #f0ebf3; --select: #dbe8fb;
+  color-scheme: dark;
+  --bg: #111; --panel: #111; --text: #ddd; --muted: #999; --line: #555; --rule: #888; --head: #222; --hover: #1d1d1d;
+  --action: #444; --action-text: #fff; --mast: #111; --mast-text: #ddd; --current: #ddd; --link: #8ab4f8; --focus: #8ab4f8;
+  --win: #332d12; --good: #6cc48f; --bad: #f08a7e; --score: #f0a070; --notice: #111; --select: #1e3354;
+  --s1: #338ced; --s2: #e76624; --s3: #00a888; --s4: #d28e05; --s5: #e24d8b; --s6: #0aac23;
 }
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #14161a; --panel: #1b1e24; --text: #e4e6ea; --muted: #9ba2ad; --line: #30353e; --rule: #b59ac4; --head: #22262e; --hover: #242932;
-    --action: #7a4f8c; --mast: #2a1933; --mast-text: #efe9f2; --link: #c9a4e0; --focus: #c9a4e0;
-    --win: #3a3218; --good: #6cc48f; --bad: #f08a7e; --score: #f0a070; --notice: #241f2b; --select: #243650;
-  }
+
+/* ---- シンプルな見た目: 飾りを置かず、ブラウザ標準の部品と罫線の表だけにする ---- */
+body { font-family: "BIZ UDGothic", "MS Gothic", "Hiragino Sans", monospace; }
+a { text-decoration: underline; }
+button, header button, header button.primary, header .years input, header .years button, button.go, input, select {
+  background: revert; border: revert; border-radius: revert; color: revert;
 }
+header button:hover:enabled, header button.primary:hover:enabled { background: revert; }
+header button.primary { font-weight: 700; }
+header { border-bottom: 1px solid var(--rule); }
+.bar { padding: 6px 12px; }
+.logo { font-size: 14px; text-decoration: none; }
+#date { font-size: 14px; font-weight: 400; }
+nav { background: none; border-top: 1px solid var(--line); }
+nav a { color: var(--link); padding: 4px 8px; border: 0; }
+nav a:hover { background: none; text-decoration: underline; }
+nav a[aria-current] { color: var(--text); text-decoration: none; }
+main, footer { max-width: none; margin: 0; padding-left: 12px; padding-right: 12px; }
+main { padding-top: 10px; }
+h1 { font-size: 18px; }
+h2 { font-size: 15px; border-bottom: 0; padding: 0; }
+table, table.fixed { width: auto; min-width: 0; }
+th, td { padding: 2px 6px; border: 1px solid var(--line); }
+th { color: var(--text); border-bottom: 1px solid var(--line); }
+.tabs { gap: 14px; }
+.tabs a { padding: 0; border: 0; background: none; }
+.tabs a[aria-current] { background: none; color: var(--text); font-weight: 700; text-decoration: none; }
+.tabs button[aria-pressed=true] { background: var(--action); color: var(--action-text); }
+.box, .chart, dialog#cover, #toast, .chart .tip { border-radius: 0; box-shadow: none; }
+.box { border: 1px solid var(--line); }
+
+/* ---- 題材の部品 ---- */
 tr.lead td { background: var(--win); }
 tr.kyujo td { color: var(--muted); }
 tr.sep td { background: var(--head); }
@@ -33,7 +60,7 @@ tr.click, th.click { cursor: pointer; }
 header .adv [data-until=day] { min-width: 9em; }
 .bar2 select { width: 12em; }
 footer { max-width: 1280px; margin: 0 auto; padding: 8px 16px 16px; font-size: 12px; color: var(--muted); }
-/* 狭い画面では、固定する見出しを2段に収める(style.css より後で効くよう、指定を詳しくする) */
+/* 狭い画面では、固定する見出しを2段に収める*/
 @media (max-width: 700px) {
   th, td { height: 34px; }
   .tip { display: none; }
