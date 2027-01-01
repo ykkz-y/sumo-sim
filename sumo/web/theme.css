@@ -1,0 +1,49 @@
+/* 色と、題材の部品の見た目(題材ファイル) */
+:root {
+  --bg: #f3f2ed; --panel: #fff; --text: #1b1e24; --muted: #5e646d; --line: #dddad0; --rule: #4a2f55; --head: #ebe9e1; --hover: #f2f0e7;
+  --action: #5a3468; --action-text: #fff; --mast: #3a2145; --mast-text: #f5f2f7; --current: #e2a04a; --link: #6a3d8a; --focus: #7b4fa0;
+  --win: #fbf0cc; --good: #27704a; --bad: #b23a2e; --score: #a8481f; --notice: #f0ebf3; --select: #dbe8fb;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #14161a; --panel: #1b1e24; --text: #e4e6ea; --muted: #9ba2ad; --line: #30353e; --rule: #b59ac4; --head: #22262e; --hover: #242932;
+    --action: #7a4f8c; --mast: #2a1933; --mast-text: #efe9f2; --link: #c9a4e0; --focus: #c9a4e0;
+    --win: #3a3218; --good: #6cc48f; --bad: #f08a7e; --score: #f0a070; --notice: #241f2b; --select: #243650;
+  }
+}
+tr.lead td { background: var(--win); }
+tr.kyujo td { color: var(--muted); }
+tr.sep td { background: var(--head); }
+tr.selected td { background: var(--select); }
+tr.click, th.click { cursor: pointer; }
+.pre { white-space: pre-wrap; }
+#cover p.muted { white-space: pre-line; }
+.bar2 { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; margin: 0 0 8px; }
+.split { display: flex; gap: 12px; align-items: flex-start; }
+.split > aside { flex: none; }
+.split > div { flex: 1; min-width: 0; }
+.lower { margin-top: 4px; }
+.news { line-height: 1.8; }
+.fields { display: flex; flex-wrap: wrap; gap: 12px 32px; align-items: flex-start; }
+.grid { display: grid; gap: 5px 10px; align-items: center; }
+.grid.basic { grid-template-columns: auto 11em; }
+.grid.abil { grid-template-columns: auto 5em 5em; }
+.grid input, .grid select { width: 100%; }
+footer { max-width: 1280px; margin: 0 auto; padding: 8px 16px 16px; font-size: 12px; color: var(--muted); }
+/* 狭い画面では、固定する見出しを2段に収める(style.css より後で効くよう、指定を詳しくする) */
+@media (max-width: 700px) {
+  th, td { height: 34px; }
+  .tip { display: none; }
+  .split { flex-direction: column; align-items: stretch; }
+  header .bar { padding: 6px 8px; gap: 6px; }
+  header .logo, header kbd { display: none; }
+  header #date { flex: 1; min-width: 0; font-size: 13px; }
+  header .adv { order: 1; width: 100%; margin: 0; gap: 4px; flex-wrap: nowrap; }
+  header .adv button { padding: 7px 4px; font-size: 12px; white-space: nowrap; }
+  header .adv > button { flex: 1 1 auto; }
+  header .years input { width: 40px; padding: 3px 4px; }
+}
+/* 低い画面(スマホの横向き)では、見出しを固定しない */
+@media (max-height: 500px) {
+  body header { position: static; }
+}

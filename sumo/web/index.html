@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>大相撲シミュレーター</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="theme.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <div class="bar">
+    <a class="logo" href="#/">大相撲シミュレーター</a>
+    <span id="date"></span>
+    <div class="adv">
+      <button data-until="day" data-key="n" class="primary" title="キーボードの N でも進めます">1日進める</button>
+      <button data-until="basho">場所終了まで</button>
+      <button data-until="year">1年進める</button>
+      <span class="years"><input id="years" type="number" min="1" max="100" value="10" aria-label="進める年数"><button data-until="years" data-years="#years">年進める</button></span>
+      <button id="stop" hidden>停止</button>
+    </div>
+    <button id="menu-button" aria-expanded="false">メニュー</button>
+  </div>
+  <div id="progress" hidden><div></div><span></span></div>
+  <nav aria-label="メニュー">
+    <a href="#/">幕内</a>
+    <a href="#/bouts">取組</a>
+    <a href="#/juryo">十両</a>
+    <a href="#/news">ニュース</a>
+    <a href="#/records">記録</a>
+    <a href="#/meikan">力士名鑑</a>
+    <a href="#/add" class="right">力士を追加</a>
+    <a href="#/saves">セーブ</a>
+  </nav>
+</header>
+<main id="main"></main>
+<footer>非公式のソフトです。日本相撲協会をはじめ、実在の団体や人物とは関係ありません。力士と取組の結果はすべて架空です。</footer>
+<script src="chart.js"></script>
+<script src="app.js"></script>
+<script src="pages.js"></script>
+</body>
+</html>

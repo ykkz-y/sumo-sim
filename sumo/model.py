@@ -1,9 +1,10 @@
-"""力士と世界(セーブデータ)のデータ構造"""
+"""力士と世界のデータ構造と、セーブ(SQLite)の読み書き"""
 import json
 import random
-from dataclasses import dataclass, field, fields
+from dataclasses import dataclass, field
 from functools import lru_cache
 
+from . import db
 from .data import BASHO, WORD_NAMES, YOMI_ON, YOMI_PREFIX, YOMI_SPECIAL, YOMI_SUFFIX
 
 ABILS = ['oshi', 'yotsu', 'waza', 'speed', 'power', 'mental']
@@ -11,7 +12,6 @@ ABIL_JP = {'oshi': '突き押し', 'yotsu': '四つ', 'waza': '技', 'speed': '�
 STYLES = ['押し', '四つ', '技']
 RANK_ORDER = {'横綱': 0, '大関': 1, '関脇': 2, '小結': 3, '前頭': 4, '十両': 5}
 SANSHO = ['殊勲賞', '敢闘賞', '技能賞']
-SAVE_VERSION = 2
 
 
 def rank_label(rank, num, side):
@@ -103,22 +103,18 @@ class Rikishi:
             self.best_key = k
             self.best_label = self.label()
 
-    def recompute_best(self):
-        """経歴から最高位を求め直す (旧版で東西を区別していなかったセーブデータの修正用)"""
-        cands = [(e['k'], e['label']) for e in self.career]
-        if self.active:
-            cands.append((list(self.key()), self.label()))
-        if cands:
-            self.best_key, self.best_label = min(cands, key=lambda c: c[0])
-
     def makuuchi_total(self):
         es = [e for e in self.career if e['div'] == '幕内']
         return len(es), sum(e['w'] for e in es), sum(e['l'] for e in es), sum(e['a'] for e in es)
 
-    @classmethod
-    def from_dict(cls, d):
-        names = {f.name for f in fields(cls)}
-        return cls(**{k: v for k, v in d.items() if k in names})
+
+def _dumps(value):
+    return json.dumps(value, ensure_ascii=False, separators=(',', ':'))
+
+
+# meta に入れる値と、まとめて1行にする値
+SCALARS = ('seed', 'start_year', 'basho_index', 'day', 'finished', 'next_id')
+BLOBS = ('days', 'h2h', 'news', 'used_names')
 
 
 class World:
@@ -136,6 +132,14 @@ class World:
         self.h2h = {}           # 'a-b' (a<b) -> [aの勝ち, bの勝ち]
         self.news = []
         self.used_names = set()
+        # セーブ先と、書き込み済みの内容(変わった分だけを書くために覚えておく)
+        self.path = None
+        self.con = None
+        self._rows = {}         # 力士id -> 書いた内容
+        self._careers = {}      # 力士id -> 書いた経歴の数
+        self._settled = set()   # 引退した状態を書き終えた力士。編集したら touch で外す
+        self._blobs = {}
+        self._history = 0
 
     def active(self, division=None):
         rs = [r for r in self.rikishi.values() if r.active and (division is None or r.division == division)]
@@ -146,40 +150,66 @@ class World:
         month, name = BASHO[idx % 6]
         return f'{self.start_year + idx // 6}年{month}月 {name}'
 
-    def to_dict(self):
-        """保存用の辞書。経歴が長いと複製に時間がかかるので、中のリストや辞書は世界と共有する(書き換えないこと)"""
-        return {
-            'version': SAVE_VERSION, 'seed': self.seed, 'start_year': self.start_year,
-            'basho_index': self.basho_index, 'day': self.day, 'finished': self.finished,
-            'next_id': self.next_id, 'days': self.days, 'history': self.history, 'h2h': self.h2h,
-            'news': self.news, 'used_names': sorted(self.used_names),
-            'rikishi': [dict(vars(r)) for r in self.rikishi.values()],
-        }
+    # ---- セーブ ----
+    def touch(self, rid):
+        """引退力士を書き換えたときに呼ぶ(次の flush で書き直す)"""
+        self._settled.discard(rid)
 
-    @classmethod
-    def from_dict(cls, d):
-        if d.get('version') == 1:  # 能力値の目盛りを広げる前のデータは変換する
-            for r in d['rikishi']:
-                for k in ('cur', 'pot'):
-                    r[k] = {a: max(1.0, min(100.0, 1.25 * v - 26.25)) for a, v in r[k].items()}
-        elif d.get('version') != SAVE_VERSION:
-            raise ValueError('対応していないセーブデータです')
-        w = cls()
-        for k in ('seed', 'start_year', 'basho_index', 'day', 'finished', 'next_id', 'days',
-                  'history', 'h2h', 'news'):
-            setattr(w, k, d[k])
-        w.used_names = set(d['used_names'])
-        w.rikishi = {r['id']: Rikishi.from_dict(r) for r in d['rikishi']}
-        for r in w.rikishi.values():
-            r.recompute_best()
-        return w
+    def flush(self):
+        """変わった分をセーブに書く。確定はしない"""
+        con = self.con
+        for ord_, r in enumerate(self.rikishi.values()):
+            if r.id in self._settled:
+                continue
+            row = _dumps({k: v for k, v in vars(r).items() if k != 'career'})
+            if self._rows.get(r.id) != row:
+                con.execute('INSERT OR REPLACE INTO rikishi VALUES(?,?,?)', (r.id, ord_, row))
+                self._rows[r.id] = row
+            done = self._careers.get(r.id, 0)
+            if len(r.career) > done:
+                con.executemany('INSERT INTO career VALUES(?,?,?)',
+                                [(r.id, n, _dumps(e)) for n, e in enumerate(r.career[done:], done)])
+                self._careers[r.id] = len(r.career)
+            if not r.active:
+                self._settled.add(r.id)
+        con.executemany('INSERT INTO history VALUES(?,?)',
+                        [(n, _dumps(h)) for n, h in enumerate(self.history[self._history:], self._history)])
+        self._history = len(self.history)
+        for key in BLOBS:
+            value = getattr(self, key)
+            text = _dumps(sorted(value) if key == 'used_names' else value)
+            if self._blobs.get(key) != text:
+                con.execute('INSERT OR REPLACE INTO state VALUES(?,?)', (key, text))
+                self._blobs[key] = text
+        db.set_meta(con, **{k: getattr(self, k) for k in SCALARS})
+        db.save_rng(con, self.rng)
 
-    def save(self, path):
-        with open(path, 'w', encoding='utf-8') as f:
-            # json.dump は少しずつ書き出すので遅い。文字列にまとめてから書く
-            f.write(json.dumps(self.to_dict(), ensure_ascii=False))
 
-    @classmethod
-    def load(cls, path):
-        with open(path, encoding='utf-8') as f:
-            return cls.from_dict(json.load(f))
+def load(path):
+    """セーブを開いて世界を返す"""
+    con = db.connect(path)
+    try:
+        w = World()
+        w.path, w.con = path, con
+        for key, value in db.get_meta(con, *SCALARS).items():
+            setattr(w, key, value)
+        w.rng = db.load_rng(con)
+        for key, text in con.execute('SELECT key, data FROM state'):
+            setattr(w, key, json.loads(text))
+            w._blobs[key] = text
+        w.used_names = set(w.used_names)
+        # 力士の並び順は結果(同点の扱いなど)に関わるので、作ったときの順で読む
+        for rid, text in con.execute('SELECT id, data FROM rikishi ORDER BY ord'):
+            r = w.rikishi[rid] = Rikishi(**json.loads(text))
+            w._rows[rid] = text
+            if not r.active:
+                w._settled.add(rid)
+        for rid, text in con.execute('SELECT rikishi_id, data FROM career ORDER BY rikishi_id, n'):
+            w.rikishi[rid].career.append(json.loads(text))
+        w._careers = {rid: len(r.career) for rid, r in w.rikishi.items()}
+        w.history = [json.loads(text) for text, in con.execute('SELECT data FROM history ORDER BY n')]
+        w._history = len(w.history)
+    except BaseException:
+        con.close()
+        raise
+    return w

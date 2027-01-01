@@ -1,21 +1,22 @@
-"""tkinter による画面"""
-import os
+"""tkinter による画面(PC 版と Android 版)
+
+世界の読み書きと時間を進める処理は、ブラウザで開く版と同じ app.py を通して行う。
+時間を進める手順は after で1区切りずつ動かすので、そのあいだも画面は固まらない。
+"""
 import tkinter as tk
 import tkinter.font as tkfont
-from datetime import datetime
-from tkinter import filedialog, ttk
+from tkinter import messagebox, ttk
 
-from . import engine
-from .mobile import (ANDROID, MOBILE, OPEN, ChoicePage, Combo, PickPage, TouchScroll, Window, ask_ok, ask_yes_no,
-                     go_back, mobile_scale, setup_style, show_message, touch_tree, wrap_label)
-from .model import ABIL_JP, ABILS, STYLES, World
+from .app import App
+from .core import UserError
+from .mobile import (ANDROID, MOBILE, OPEN, ChoicePage, Combo, PickPage, TouchScroll, Window, ask_text, go_back,
+                     mobile_scale, setup_style, show_message, touch_tree, wrap_label)
+from .model import ABIL_JP, ABILS, STYLES
+from .server import SAVE_DIR
 from .view import (ABIL_COLS, ANNUAL_COLS, BANZUKE_COLS, BOUTS_COLS, BOUT_COLS, CAREER_COLS, EDIT_FIELDS, ERAS,
                    ERA_COLS, H2H_BOUT_COLS, H2H_COLS, MEIKAN_COLS, M_BANZUKE, M_BOUTS, M_CAREER, M_ERA, M_H2H,
                    M_MEIKAN, M_OZEKI, M_RIK_BOUTS, M_YOKOZUNA, M_YUSHO, OZEKI_COLS, PAST_COLS, RANKINGS, RANKING_COLS,
-                   YOKOZUNA_COLS, YUSHO_COLS, abil_rows, annual_rows, apply_edit, bout_rows, career_bouts,
-                   career_rows, current_row, day_bout_rows, detail_head, edit_values, era_view, h2h_bouts, h2h_rows,
-                   h2h_summary, meikan_rows, ozeki_rows, past_rows, promotion_question, ranking_rows, yokozuna_rows,
-                   yusho_rows)
+                   YOKOZUNA_COLS, YUSHO_COLS)
 
 FONT = ('Yu Gothic UI', 10)
 # 日本語のフォントの候補(上から順に、見つかったものを使う)。
@@ -23,8 +24,8 @@ FONT = ('Yu Gothic UI', 10)
 FONT_CANDIDATES = ['Yu Gothic UI', 'Meiryo UI', 'Meiryo', 'Noto Sans CJK JP', 'Noto Sans JP',
                    'Source Han Sans JP', 'Source Han Sans', 'Droid Sans Japanese', 'IPAexGothic', 'IPAGothic',
                    'TakaoGothic', 'VL Gothic', 'Hiragino Sans', 'MS Gothic']
-# 場所が終わるたびに自動保存するファイル
-AUTOSAVE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'save', 'autosave.json')
+# 記録のタブの並び(subject.records の sub)
+RECORDS = ['yusho', 'yokozuna', 'era', 'ozeki', 'annual', 'ranking', 'past']
 
 
 def choose_font(root):
@@ -37,8 +38,8 @@ def choose_font(root):
             return
 
 
-class App(tk.Tk):
-    def __init__(self):
+class Gui(tk.Tk):
+    def __init__(self, save_dir=SAVE_DIR):
         super().__init__()
         if MOBILE:  # 画面の幅に合わせた倍率にする
             self.tk.call('tk', 'scaling', mobile_scale(self) * 96 / 72)
@@ -60,15 +61,115 @@ class App(tk.Tk):
                 self.bind_all('<XF86Back>', lambda e: go_back(self))
             except tk.TclError:  # このキーの名前を知らない環境
                 pass
-        self.world = engine.new_world()
-        self.path = None
-        self.dirty = False
+        self.app = App(save_dir, self.start)
+        self.info = {}          # いまの世界の status。世界がなければ {'no_world': True}
+        self.rik_id = 0         # 取組結果の「力士別」で選んでいる力士
+        self.past = -1          # 「過去の番付」で選んでいる場所
+        self.era_done = 0       # 終わった場所の数
         self.busy = False
-        self.autosaved = None  # 最後に自動保存した場所の番号
+        self.tick_id = None     # 次の区切りの予約
+        self.closed = False
         self._build()
         self.protocol('WM_DELETE_WINDOW', self.on_close)
-        self.resume_autosave()
+        self.resume()
+
+    # ------------------------------------------------------------ app.py とのやりとり
+
+    def get(self, ep, **q):
+        return self.app.get(ep, {k: str(v) for k, v in q.items()})
+
+    def post(self, ep, **body):
+        """世界やセーブを操作する。断られたら理由を出して False"""
+        try:
+            self.app.post(ep, body)
+        except UserError as e:
+            show_message(self, '大相撲シミュレーター', str(e), error=True)
+            return False
+        return True
+
+    def resume(self):
+        """前に開いていた(いちばん新しい)世界を開く。なければ作る"""
+        for f in self.app.saves()['files']:
+            if not f.get('broken'):
+                try:
+                    self.app.post('load', dict(file=f['file']))
+                    break
+                except UserError:
+                    continue
         self.refresh()
+        if self.info.get('no_world'):
+            self.create(self.free_name())
+
+    def free_name(self):
+        used = {f['file'] for f in self.app.saves()['files']}
+        n = 1
+        while f'world{n}.db' in used:
+            n += 1
+        return f'world{n}'
+
+    def start(self, work):
+        """手順を1区切りずつ動かす(app.py から呼ばれる)"""
+        self.set_busy(True)
+
+        def tick():
+            try:
+                next(work)
+            except StopIteration:
+                self.job_paused()
+                return
+            self.show_progress()
+            self.tick_id = self.after(1, tick)
+        self.tick_id = self.after(1, tick)
+
+    def show_progress(self):
+        job = self.app.job
+        if job['kind'] == 'advance' and job['total'] > 1:
+            unit = '日' if job['total'] == 15 else '場所'
+            self.status.set(f'進行中… {job["done"]}/{job["total"]}{unit} ({job["label"]})')
+            self.stop_button.pack(**self.stop_pack)
+
+    def job_paused(self):
+        """手順が終わったか、質問が出て止まった"""
+        job = self.app.job
+        if job['question']:
+            self.ask(job['question'])
+            return
+        self.set_busy(False)
+        before = self.info
+        if job['kind'] == 'create' and not job['error']:
+            self.opened()
+        else:
+            self.refresh()
+        now = self.info
+        if before.get('finished') and now.get('day') == 0 and now.get('basho') == before.get('basho', -2) + 1:
+            self.nb.select(3)  # 番付発表のニュースを見せる
+        if job['error']:
+            show_message(self, '計算中にエラーが起きました', job['error'], error=True)
+
+    def ask(self, q):
+        """大関・横綱の昇進の諮問。答えずにやめると、この区切りの進行を取り消す"""
+        if MOBILE:
+            choices = [(text, value) for value, text in q['options']] + [('答えずにやめる(進行を取り消す)', None)]
+            value = ChoicePage(self, q['text'], q['detail'], choices, back=False).result
+        else:
+            value = messagebox.askyesnocancel(
+                q['text'], q['detail'] + '\n\n(キャンセル: 答えずにやめて、この区切りの進行を取り消す)',
+                default='yes' if q['options'][0][0] else 'no', parent=self)
+        if self.closed:         # 質問を出したまま閉じられた(確定していない分は on_close で捨てた)
+            return
+        if value is None:
+            self.post('stop')
+            self.set_busy(False)
+            self.refresh()
+        else:
+            self.post('answer', id=q['id'], value=value)
+
+    def set_busy(self, busy):
+        self.busy = busy
+        for b in self.buttons:
+            b.config(state='disabled' if busy else 'normal')
+        if not busy:
+            self.stop_button.pack_forget()
 
     # ------------------------------------------------------------ 画面構築
 
@@ -99,13 +200,17 @@ class App(tk.Tk):
             touch_tree(tree, self.scale, on_open, select_first)
         elif on_open:
             tree.bind('<Double-1>', lambda e: on_open(tree))
+        tree.opens = {}
         return frame, tree
 
     @staticmethod
     def fill(tree, rows):
+        """rows は subject.py の表の行。行を開くときの力士は tree.opens に覚えておく"""
         tree.delete(*tree.get_children())
-        for iid, values, tags in rows:
-            tree.insert('', 'end', iid=iid, values=values, tags=tags)
+        tree.opens = {}
+        for row in rows:
+            iid = tree.insert('', 'end', iid=row['id'], values=row['cells'], tags=row['cls'].split())
+            tree.opens[iid] = row['open']
 
     def _build(self):
         self.status = tk.StringVar()
@@ -137,6 +242,7 @@ class App(tk.Tk):
         ttk.Radiobutton(top, text='力士別', value='rikishi', variable=self.bout_mode,
                         command=self.refresh).pack(side='left', padx=(8 if MOBILE else 24, 0))
         self.rik_var = tk.StringVar()
+        self.rik_choices = {}
         self.rik_box = Combo(top, textvariable=self.rik_var, state='readonly', width=20, height=30)
         self.rik_box.pack(side='left', padx=(2, 0))
         self.rik_box.bind('<<ComboboxSelected>>', self.select_rikishi_bouts)
@@ -160,7 +266,7 @@ class App(tk.Tk):
         rec.bind('<<NotebookTabChanged>>', lambda e: self.refresh())
         self.nb.add(rec, text='記録')
         self.rec_nb = rec
-        f, self.t_yusho = self.tree(rec, YUSHO_COLS, self.open_champion, M_YUSHO)
+        f, self.t_yusho = self.tree(rec, YUSHO_COLS, self.open_selected, M_YUSHO)
         rec.add(f, text='優勝' if MOBILE else '歴代優勝')
         f, self.t_yokozuna = self.tree(rec, YOKOZUNA_COLS, self.open_selected, M_YOKOZUNA)
         rec.add(f, text='横綱' if MOBILE else '歴代横綱')
@@ -178,9 +284,9 @@ class App(tk.Tk):
         tf, self.t_era = self.tree(f, ERA_COLS, self.open_era, M_ERA)
         tf.pack(fill='both', expand=True)
         rec.add(f, text='時代' if MOBILE else '横綱の時代')
-        f, self.t_ozeki = self.tree(rec, OZEKI_COLS, self.open_ozeki, M_OZEKI)
+        f, self.t_ozeki = self.tree(rec, OZEKI_COLS, self.open_selected, M_OZEKI)
         rec.add(f, text='大関' if MOBILE else '歴代大関')
-        f, self.t_annual = self.tree(rec, ANNUAL_COLS, self.open_annual)
+        f, self.t_annual = self.tree(rec, ANNUAL_COLS, self.open_selected)
         rec.add(f, text='年間' if MOBILE else '年間最多勝')
         f = ttk.Frame(rec)
         top = ttk.Frame(f, padding=4)
@@ -196,9 +302,10 @@ class App(tk.Tk):
         top = ttk.Frame(f, padding=4)
         top.pack(fill='x')
         self.past_var = tk.StringVar()
+        self.past_choices = {}
         self.past_box = Combo(top, textvariable=self.past_var, state='readonly', width=24)
         self.past_box.pack(side='left')
-        self.past_box.bind('<<ComboboxSelected>>', lambda e: self.refresh())
+        self.past_box.bind('<<ComboboxSelected>>', self.select_past)
         tf, self.t_past = self.tree(f, PAST_COLS, self.open_selected)
         tf.pack(fill='both', expand=True)
         rec.add(f, text='番付' if MOBILE else '過去の番付')
@@ -223,10 +330,10 @@ class App(tk.Tk):
     def _build_bar(self):
         menu = tk.Menu(self)
         m_file = tk.Menu(menu, tearoff=0)
-        m_file.add_command(label='新しい世界を作る', command=self.new_world)
-        m_file.add_command(label='開く…', command=self.open_file, accelerator='Ctrl+O')
-        m_file.add_command(label='上書き保存', command=self.save_file, accelerator='Ctrl+S')
-        m_file.add_command(label='名前を付けて保存…', command=lambda: self.save_file(True))
+        m_file.add_command(label='新しい世界を作る…', command=self.new_world)
+        m_file.add_command(label='セーブを開く…', command=self.open_save, accelerator='Ctrl+O')
+        m_file.add_command(label='いまの状態を別名で残す…', command=self.copy_save, accelerator='Ctrl+S')
+        m_file.add_command(label='名前を変える…', command=self.rename_save)
         m_file.add_separator()
         m_file.add_command(label='終了', command=self.on_close)
         menu.add_cascade(label='ファイル', menu=m_file)
@@ -234,8 +341,8 @@ class App(tk.Tk):
         m_rik.add_command(label='力士を追加…', command=self.add_rikishi)
         menu.add_cascade(label='力士', menu=m_rik)
         self.config(menu=menu)
-        self.bind('<Control-s>', lambda e: self.save_file())
-        self.bind('<Control-o>', lambda e: self.open_file())
+        self.bind('<Control-s>', lambda e: self.copy_save())
+        self.bind('<Control-o>', lambda e: self.open_save())
 
         bar = ttk.Frame(self, padding=6)
         bar.pack(fill='x')
@@ -245,13 +352,16 @@ class App(tk.Tk):
         b.pack(side='right')
         self.buttons.append(b)
         ttk.Spinbox(bar, from_=1, to=100, width=4, textvariable=self.years).pack(side='right', padx=(12, 2))
-        for text, cmd in (('1年進める', lambda: self.run_basho(6)), ('場所終了まで', lambda: self.run_basho(1))):
-            b = ttk.Button(bar, text=text, command=cmd)
+        for text, until in (('1年進める', 'year'), ('場所終了まで', 'basho')):
+            b = ttk.Button(bar, text=text, command=lambda u=until: self.advance(u))
             b.pack(side='right', padx=2)
             self.buttons.append(b)
-        self.day_button = ttk.Button(bar, command=self.step_day, width=14)
+        self.day_button = ttk.Button(bar, command=lambda: self.advance('day'), width=14)
         self.day_button.pack(side='right', padx=2)
         self.buttons.append(self.day_button)
+        # まとめて進めている間だけ出す
+        self.stop_button = ttk.Button(bar, text='停止', command=lambda: self.post('stop'))
+        self.stop_pack = dict(side='right', padx=(2, 12))
 
     def _build_bar_mobile(self):
         """スマホの上の操作部: 1行目に状況、2行目に進めるボタンとメニュー"""
@@ -259,19 +369,21 @@ class App(tk.Tk):
         wrap_label(label).pack(fill='x')
         bar = ttk.Frame(self, padding=(4, 0, 4, 6))
         bar.pack(fill='x')
-        self.day_button = ttk.Button(bar, command=self.step_day)
+        self.day_button = ttk.Button(bar, command=lambda: self.advance('day'))
         for i, (b, weight) in enumerate((
-                (self.day_button, 4), (ttk.Button(bar, text='場所終了まで', command=lambda: self.run_basho(1)), 4),
-                (ttk.Button(bar, text='1年', command=lambda: self.run_basho(6)), 2),
+                (self.day_button, 4), (ttk.Button(bar, text='場所終了まで', command=lambda: self.advance('basho')), 4),
+                (ttk.Button(bar, text='1年', command=lambda: self.advance('year')), 2),
                 (ttk.Button(bar, text='メニュー', command=self.mobile_menu), 3))):
             b.grid(row=0, column=i, sticky='nsew', padx=2)
             bar.columnconfigure(i, weight=weight, uniform='bar')
             self.buttons.append(b)
+        self.stop_button = ttk.Button(self, text='停止', command=lambda: self.post('stop'))
+        self.stop_pack = dict(fill='x', padx=6, pady=(0, 6), after=bar)
 
     def mobile_menu(self):
         cmd = ChoicePage(self, 'メニュー', '', [
-            ('何年か進める', self.choose_years), ('保存する', self.save_file),
-            ('別名で保存する', lambda: self.save_file(True)), ('セーブデータを開く', self.open_file),
+            ('何年か進める', self.choose_years), ('セーブを開く', self.open_save),
+            ('いまの状態を別名で残す', self.copy_save), ('セーブの名前を変える', self.rename_save),
             ('力士を追加', self.add_rikishi), ('新しい世界を作る', self.new_world), ('終了', self.on_close)]).result
         if cmd:
             cmd()
@@ -280,37 +392,29 @@ class App(tk.Tk):
         years = ChoicePage(self, '何年進めますか?', '昇進は目安どおり自動で決まります。',
                            [(f'{n}年', n) for n in (3, 5, 10, 20, 50, 100)]).result
         if years:
-            self.run_basho(years * 6)
+            self.advance('years', years)
 
     # ------------------------------------------------------------ 表示更新
 
     def refresh(self):
-        w = self.world
-        if w.finished:
-            h = w.history[-1]
-            c = w.rikishi[h['yusho']]
-            self.status.set(f'{w.basho_name()} 終了 ― 優勝 {c.shikona}({h["label"]}) {h["w"]}勝{h["l"]}敗'
-                            + (' [自動保存済]' if self.autosaved == w.basho_index else ''))
-            self.day_button.config(text='番付発表へ')
-        else:
-            self.status.set(f'{w.basho_name()} ' + (f'{w.day}日目終了' if w.day else '初日前'))
-            self.day_button.config(text='千秋楽へ' if w.day == 14 else f'{w.day + 1}日目へ')
-        name = os.path.basename(self.path) if self.path else '未保存'
-        self.title(f'大相撲シミュレーター - {name}{" *" if self.dirty else ""}')
-
+        self.info = info = self.get('status')
+        name = self.app.saves()['current'] or ''
+        self.title('大相撲シミュレーター' + (f' - {name[:-3]}' if name else ''))
+        if info.get('no_world'):
+            self.status.set('世界がありません')
+            return
+        self.status.set(info['headline'])
+        self.day_button.config(text=info['next'])
         tab = self.nb.index('current')
-        if tab == 0:
-            mk = w.active('幕内')
-            top = max(r.wins for r in mk)
-            self.fill(self.t_makuuchi, [current_row(w, r, top, MOBILE) for r in mk])
+        if tab in (0, 2):
+            tree, div = (self.t_makuuchi, '幕内') if tab == 0 else (self.t_juryo, '十両')
+            self.fill(tree, self.get('banzuke', div=div, mobile=int(MOBILE))['rows'])
         elif tab == 1:
             self.refresh_bouts()
-        elif tab == 2:
-            self.fill(self.t_juryo, [current_row(w, r, -1, MOBILE) for r in w.active('十両')])
         elif tab == 3:
             self.news.config(state='normal')
             self.news.delete('1.0', 'end')
-            self.news.insert('1.0', '\n'.join(w.news))
+            self.news.insert('1.0', '\n'.join(self.get('news')['news']))
             self.news.config(state='disabled')
         elif tab == 4:
             self.refresh_records()
@@ -318,39 +422,23 @@ class App(tk.Tk):
             self.refresh_meikan()
 
     def refresh_bouts(self):
-        w = self.world
-        days = [f'{d}日目' for d in range(1, w.day + 1)]
-        self.day_box.config(values=days)
-        if self.day_var.get() not in days:
-            self.day_var.set(days[-1] if days else '')
-        rs = w.active('幕内') + w.active('十両')
-        self.rik_choices = {f'{r.label()} {r.shikona}': r.id for r in rs}
-        self.rik_box.config(values=list(self.rik_choices))
-        sel = getattr(self, 'rik_id', None)
-        if sel not in self.rik_choices.values():
-            sel = self.rik_id = rs[0].id
-        r = w.rikishi[sel]
-        self.rik_var.set(f'{r.label()} {r.shikona}')
         by_rikishi = self.bout_mode.get() == 'rikishi'
+        picked = self.day_var.get()
+        d = self.get('bouts', mode=self.bout_mode.get(), rikishi=self.rik_id,
+                     day=picked[:-2] if picked.endswith('日目') else 0)
+        self.rik_id = d['rikishi']
+        self.day_box.config(values=[f'{n}日目' for n in range(1, d['days'] + 1)])
+        self.day_var.set(f'{d["day"]}日目' if d['day'] else '')
+        self.rik_choices = {text: rid for rid, text in d['choices']}
+        self.rik_box.config(values=list(self.rik_choices))
+        self.rik_var.set(next(text for rid, text in d['choices'] if rid == self.rik_id))
         self.bouts_day_frame.pack_forget()
         self.bouts_rik_frame.pack_forget()
         (self.bouts_rik_frame if by_rikishi else self.bouts_day_frame).pack(fill='both', expand=True)
-        if by_rikishi:
-            self.refresh_rikishi_bouts(r)
-            return
-        if not days:
-            self.fill(self.t_bouts, [])
-            return
-        day = days.index(self.day_var.get()) + 1
-
-        self.fill(self.t_bouts, day_bout_rows(w, day))
-
-    def refresh_rikishi_bouts(self, r):
-        """選んだ力士の今場所15日間の取組"""
-        self.fill(self.t_rik_bouts, bout_rows(self.world, r.stars, engine.bout_log(self.world, r)))
+        self.fill(self.t_rik_bouts if by_rikishi else self.t_bouts, d['rows'])
 
     def select_rikishi_bouts(self, _event=None):
-        self.rik_id = self.rik_choices.get(self.rik_var.get())
+        self.rik_id = self.rik_choices.get(self.rik_var.get(), 0)
         self.bout_mode.set('rikishi')
         self.refresh()
 
@@ -367,233 +455,120 @@ class App(tk.Tk):
         self.refresh()
 
     def refresh_records(self):
-        w = self.world
-        sub = self.rec_nb.index('current')
-        if sub == 1:
-            self.refresh_yokozuna()
-            return
-        if sub == 2:
-            self.refresh_era()
-            return
-        if sub == 3:
-            self.refresh_ozeki()
-            return
-        if sub == 4:
-            self.refresh_annual()
-            return
-        sub = {0: 0, 5: 1, 6: 2}[sub]
-        if sub == 0:
-            self.fill(self.t_yusho, yusho_rows(w))
-        elif sub == 1:
-            self.fill(self.t_ranking, ranking_rows(w, self.rank_var.get()))
-        else:
-            names = [w.basho_name(h['b']) for h in w.history][::-1]
-            self.past_box.config(values=names)
-            if self.past_var.get() not in names:
-                self.past_var.set(names[0] if names else '')
-            rows = []
-            if names:
-                rows = past_rows(w, len(names) - 1 - names.index(self.past_var.get()))
-            self.fill(self.t_past, rows)
+        sub = RECORDS[self.rec_nb.index('current')]
+        d = self.get('records', sub=sub, era=self.era_var.get(), ranking=self.rank_var.get(), past=self.past)
+        if sub == 'era':
+            self.era_text.set(d['text'])
+            self.era_done = d['done']
+        elif sub == 'past':
+            self.past_choices = {text: b for b, text in d['choices']}
+            self.past_box.config(values=list(self.past_choices))
+            self.past_var.set(next((text for b, text in d['choices'] if b == d['past']), ''))
+        self.fill(getattr(self, f't_{sub}'), d['rows'])
 
-    def refresh_yokozuna(self):
-        self.fill(self.t_yokozuna, yokozuna_rows(self.world))
-
-    def refresh_era(self):
-        """横綱の時代: 横綱の人数の内訳と、顔ぶれの移り変わり"""
-        text, rows = era_view(self.world, self.era_var.get())
-        self.era_text.set(text)
-        self.fill(self.t_era, rows)
+    def select_past(self, _event=None):
+        self.past = self.past_choices.get(self.past_var.get(), -1)
+        self.refresh()
 
     def open_era(self, tree):
         """選んだ期間の最初の場所を「過去の番付」で開く"""
         sel = tree.selection()
-        if sel and int(sel[0][1:]) < len(self.world.history):  # 終わっていない今場所はまだ載っていない
-            self.past_var.set(self.world.basho_name(int(sel[0][1:])))
-            self.rec_nb.select(6)
-
-    def refresh_ozeki(self):
-        self.fill(self.t_ozeki, ozeki_rows(self.world))
-
-    def open_ozeki(self, tree):
-        sel = tree.selection()
-        if sel:
-            DetailWindow(self, self.world.rikishi[int(sel[0].split(':')[0])])
-
-    def refresh_annual(self):
-        self.fill(self.t_annual, annual_rows(self.world))
-
-    def open_annual(self, tree):
-        sel = tree.selection()
-        if sel:
-            DetailWindow(self, self.world.rikishi[int(sel[0].split(':')[1])])
+        if sel and int(sel[0][1:]) < self.era_done:  # 終わっていない今場所はまだ載っていない
+            self.past = int(sel[0][1:])
+            self.rec_nb.select(RECORDS.index('past'))
 
     def refresh_meikan(self):
-        self.fill(self.t_meikan, meikan_rows(
-            self.world, self.filter_var.get().strip(), self.retired_var.get()))
+        self.fill(self.t_meikan, self.get('meikan', filter=self.filter_var.get(),
+                                          retired=int(self.retired_var.get()))['rows'])
 
     # ------------------------------------------------------------ 進行
 
-    def changed(self):
-        self.dirty = True
-        self.day_var.set('')
-        if self.world.finished and self.autosaved != self.world.basho_index:
-            self.autosave()
-        self.refresh()
-
-    def autosave(self):
-        """場所終了時の自動保存。途中で落ちても壊れないよう、一時ファイルに書いてから置き換える。"""
-        try:
-            os.makedirs(os.path.dirname(AUTOSAVE), exist_ok=True)
-            self.world.save(AUTOSAVE + '.tmp')
-            os.replace(AUTOSAVE + '.tmp', AUTOSAVE)
-            self.autosaved = self.world.basho_index
-        except OSError as e:
-            show_message(self, '自動保存失敗', f'自動保存できませんでした。\n{e}', error=True)
-
-    def resume_autosave(self):
-        """起動時、自動保存があればそこから再開するか尋ねる"""
-        if not os.path.exists(AUTOSAVE):
-            return
-        try:
-            world = World.load(AUTOSAVE)
-        except Exception:
-            return
-        when = datetime.fromtimestamp(os.path.getmtime(AUTOSAVE))
-        if ask_yes_no(self, '自動保存から再開', f'{world.basho_name()} 終了時点の自動保存があります'
-                      f'({when:%m/%d %H:%M}保存)。\n\n続きから遊びますか?\n'
-                      '(「いいえ」で新しい世界を始めます)'):
-            self.world, self.autosaved = world, world.basho_index
-
-    def step_day(self):
-        if self.world.finished:
-            engine.next_basho(self.world, self.ask_promotion)
-            self.nb.select(3)  # 番付発表のニュースを見せる
-        else:
-            engine.advance_day(self.world)
-        self.changed()
-
-    def ask_promotion(self, kind, r, recommended):
-        """大関・横綱の昇進候補についてユーザーに諮る"""
-        title, msg = promotion_question(self.world, kind, r, recommended)
-        return ask_yes_no(self, title, msg, 'yes' if recommended else 'no')
+    def advance(self, until, years=1):
+        if not self.busy:
+            self.post('advance', until=until, years=years)
 
     def run_years(self):
         try:
             years = self.years.get()
         except tk.TclError:
             return
-        self.run_basho(max(1, min(100, years)) * 6)
+        self.advance('years', max(1, min(100, years)))
 
-    def run_basho(self, n):
-        self.busy = True
-        for b in self.buttons:
-            b.config(state='disabled')
-        for i in range(n):  # 1場所ずつ進めるときだけ昇進を諮問する
-            engine.finish_current_basho(self.world, self.ask_promotion if n == 1 else None)
-            if n > 1:
-                self.status.set(f'進行中… {i + 1}/{n}場所 ({self.world.basho_name()})')
-                self.update()
-        for b in self.buttons:
-            b.config(state='normal')
-        self.busy = False
-        self.changed()
-
-    # ------------------------------------------------------------ 力士の詳細・編集
+    # ------------------------------------------------------------ 力士の詳細・追加
 
     def open_selected(self, tree):
         sel = tree.selection()
-        if sel and sel[0].isdigit():
-            DetailWindow(self, self.world.rikishi[int(sel[0])])
-
-    def open_champion(self, tree):
-        sel = tree.selection()
-        if sel:
-            DetailWindow(self, self.world.rikishi[self.world.history[int(sel[0][1:])]['yusho']])
+        if sel and tree.opens.get(sel[0]) is not None:
+            DetailWindow(self, tree.opens[sel[0]])
 
     def add_rikishi(self):
-        w = self.world
-        if w.day != 0 or w.finished:
-            show_message(self, '力士を追加', '力士の追加は場所前(番付発表後、初日の前)にだけ行えます。')
+        try:
+            form = self.get('add_form')
+        except UserError as e:
+            show_message(self, '力士を追加', str(e))
             return
-        r = engine.gen_rikishi(w, 22.0)
-        last = w.active('十両')[-1]
-        dlg = EditDialog(self, r, f'力士を追加({last.label()} {last.shikona} と入れ替わります)')
-        if dlg.ok:
-            engine.add_rikishi(w, r)
-            self.changed()
-        else:
-            w.used_names.discard(r.shikona)
-
-    # ------------------------------------------------------------ ファイル
-
-    def confirm_discard(self):
-        return not self.dirty or ask_ok(
-            self, '確認', '保存していない変更があります。破棄してよろしいですか?')
-
-    def new_world(self):
-        if self.confirm_discard():
-            self.world, self.path, self.dirty, self.autosaved = engine.new_world(), None, False, None
-            self.day_var.set('')
+        if EditDialog(self, form, lambda values: self.app.post('add', dict(values=values))).ok:
             self.refresh()
 
-    def open_file(self):
-        if not self.confirm_discard():
-            return
-        if MOBILE:  # 端末のファイル選択は使いづらいので、save フォルダの中から選ぶ
-            folder = os.path.dirname(AUTOSAVE)
-            names = sorted((n for n in os.listdir(folder) if n.endswith('.json')),
-                           key=lambda n: -os.path.getmtime(os.path.join(folder, n))) if os.path.isdir(folder) else []
-            if not names:
-                show_message(self, 'セーブデータを開く', 'セーブデータがまだありません。')
-                return
-            name = PickPage(self, 'セーブデータを開く', names).result
-            path = os.path.join(folder, name) if name else ''
-        else:
-            path = filedialog.askopenfilename(parent=self, filetypes=[('セーブデータ', '*.json')])
-        if not path:
-            return
-        try:
-            self.world = World.load(path)
-        except Exception as e:
-            show_message(self, '読み込み失敗', f'セーブデータを読み込めませんでした。\n{e}', error=True)
-            return
-        self.path, self.dirty = path, False
-        self.autosaved = self.world.basho_index if self.world.finished else None
+    # ------------------------------------------------------------ セーブ
+
+    def new_world(self):
+        name = ask_text(self, '新しい世界を作る', 'セーブの名前', self.free_name())
+        if name is not None:
+            self.create(name)
+
+    def create(self, name):
+        if self.post('new', name=name, seed=''):
+            self.status.set('力士を作っています…')
+
+    def opened(self):
+        """開くセーブが替わった後の画面の更新"""
+        for w in self.winfo_children():
+            if isinstance(w, DetailWindow):
+                w.destroy()
+        self.info, self.rik_id, self.past = {}, 0, -1
         self.day_var.set('')
         self.refresh()
 
-    def save_file(self, ask=False):
-        path = self.path
-        if ask or not path:
-            name = f'sumo_save_{datetime.now():%Y%m%d%H%M%S}.json'
-            if MOBILE:
-                path = os.path.join(os.path.dirname(AUTOSAVE), name)
-            else:
-                path = filedialog.asksaveasfilename(
-                    parent=self, defaultextension='.json', filetypes=[('セーブデータ', '*.json')], initialfile=name)
-            if not path:
-                return
-        try:
-            os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-            self.world.save(path)
-        except OSError as e:
-            show_message(self, '保存失敗', f'保存できませんでした。\n{e}', error=True)
+    def open_save(self):
+        files = {f'{f["file"][:-3]}  {f["label"]}': f['file']
+                 for f in self.app.saves()['files'] if not f.get('broken')}
+        if not files:
+            show_message(self, 'セーブを開く', 'セーブがまだありません。')
             return
-        self.path, self.dirty = path, False
-        self.refresh()
-        if MOBILE:  # ウィンドウの題名が見えないので、保存できたことを知らせる
-            show_message(self, '保存しました', f'save フォルダの {os.path.basename(path)} に保存しました。')
+        picked = PickPage(self, 'セーブを開く', list(files)).result
+        if picked and self.post('load', file=files[picked]):
+            self.opened()
+
+    def copy_save(self):
+        current = self.app.saves()['current']
+        if not current:
+            return
+        name = ask_text(self, 'いまの状態を別名で残す', '残すセーブの名前', f'{current[:-3]}_控え')
+        if name is not None and self.post('copy', name=name):
+            show_message(self, '残しました', f'save フォルダの {name.strip()} に残しました。')
+
+    def rename_save(self):
+        current = self.app.saves()['current']
+        if not current:
+            return
+        name = ask_text(self, 'セーブの名前を変える', '新しい名前', current[:-3])
+        if name is not None and name.strip() != current[:-3] and self.post('rename', file=current, name=name):
+            self.refresh()
 
     def on_close(self):
-        if not self.busy and self.confirm_discard():
-            self.destroy()
+        if self.busy:
+            self.post('stop')
+            self.after_cancel(self.tick_id)
+        self.app.close()        # 確定していない分は捨てる
+        self.closed = True
+        self.destroy()
 
 
 class DetailWindow(Window):
-    def __init__(self, app, r):
+    def __init__(self, app, rid):
         super().__init__(app)
-        self.app, self.r = app, r
+        self.app, self.rid = app, rid
         self.geometry(f'{int(1040 * app.scale)}x{int(800 * app.scale)}')
         self.head = tk.StringVar()
         label = ttk.Label(self, textvariable=self.head, font=(FONT[0], 10 if MOBILE else 12), padding=8, justify='left')
@@ -655,16 +630,16 @@ class DetailWindow(Window):
         self.pack_lower(f, self.t_h2h, self.t_h2h_bouts, 10)
 
     def show(self):
-        r, w = self.r, self.app.world
-        self.title(r.shikona)
-        self.head.set(detail_head(w, r))
-        App.fill(self.t_abil, abil_rows(r))
-        rows = career_rows(w, r, MOBILE)
-        App.fill(self.t_career, rows[::-1])
-        if rows:  # 最新の場所の取組を表示しておく
-            self.t_career.selection_set(rows[-1][0])
+        app = self.app
+        d = app.get('rikishi', id=self.rid, mobile=int(MOBILE))
+        self.title(d['name'])
+        self.head.set(d['head'])
+        self.h2h_note = d['h2hHead']
+        app.fill(self.t_abil, d['abil'])
+        app.fill(self.t_career, d['career'])
+        if d['career']:  # 最新の場所の取組を表示しておく
+            self.t_career.selection_set(d['career'][0]['id'])
         self.show_bouts()
-        self.h2h = engine.head_to_heads(w, r)
         self.show_h2h()
 
     def sort_h2h(self, col):
@@ -675,69 +650,64 @@ class DetailWindow(Window):
 
     def show_h2h(self):
         """力士ごとの対戦成績の表。選択中の相手は並べ替えても保つ"""
-        w = self.app.world
         sel = self.t_h2h.selection()
         col, desc = self.h2h_sort
-        rows = h2h_rows(w, self.h2h, col, desc)
-        App.fill(self.t_h2h, rows)
+        rows = self.app.get('h2h', id=self.rid, col=col, desc=int(desc))['rows']
+        self.app.fill(self.t_h2h, rows)
         for cid, title, *_ in H2H_COLS:
             self.t_h2h.heading(cid, text=title + (('▼' if desc else '▲') if cid == col else ''))
-        self.h2h_head.set(h2h_summary(self.h2h)
+        self.h2h_head.set(self.h2h_note
                           + ('  見出しで並べ替え、選んだ行をもう一度タップで相手の詳細' if MOBILE else
-                               '  見出しのクリックで並べ替え、行をダブルクリックで相手の詳細'))
+                             '  見出しのクリックで並べ替え、行をダブルクリックで相手の詳細'))
         if sel and self.t_h2h.exists(sel[0]):
             self.t_h2h.selection_set(sel[0])
             self.t_h2h.see(sel[0])
         elif rows:
-            self.t_h2h.selection_set(rows[0][0])
+            self.t_h2h.selection_set(rows[0]['id'])
         self.show_h2h_bouts()
 
     def show_h2h_bouts(self):
         """選んだ相手との取組を新しい順に下の表に出す"""
-        r, w = self.r, self.app.world
         sel = self.t_h2h.selection()
         if not sel:
             self.h2h_bouts_head.set('相手を選ぶと、その相手との取組を表示します')
-            App.fill(self.t_h2h_bouts, [])
+            self.app.fill(self.t_h2h_bouts, [])
             return
-        head, rows = h2h_bouts(w, r, w.rikishi[int(sel[0])], self.h2h[int(sel[0])])
-        App.fill(self.t_h2h_bouts, rows)
-        self.h2h_bouts_head.set(head)
+        d = self.app.get('h2h_bouts', id=self.rid, oid=sel[0])
+        self.app.fill(self.t_h2h_bouts, d['rows'])
+        self.h2h_bouts_head.set(d['head'])
 
     def show_bouts(self):
         """経歴で選んだ場所の15日間の取組を下の表に出す"""
-        r, w = self.r, self.app.world
         sel = self.t_career.selection()
         if not sel:
             self.bouts_head.set('場所を選ぶと、その場所の15日間の取組を表示します')
-            App.fill(self.t_bouts, [])
+            self.app.fill(self.t_bouts, [])
             return
-        name, rows = career_bouts(w, r, sel[0])
-        if rows is None:
-            self.bouts_head.set(f'{name} の取組: 記録がありません(取組の記録を始める前の場所です)')
-            App.fill(self.t_bouts, [])
-        else:
-            self.bouts_head.set(f'{name} の取組(行を{OPEN}で相手の詳細)')
-            App.fill(self.t_bouts, rows)
+        d = self.app.get('career_bouts', id=self.rid, key=sel[0])
+        self.bouts_head.set(d['head'] + (f'(行を{OPEN}で相手の詳細)' if d['rows'] else ''))
+        self.app.fill(self.t_bouts, d['rows'])
 
     def edit(self):
-        if EditDialog(self, self.r, f'{self.r.shikona} を編集').ok:
+        def submit(values):
+            self.app.app.post('edit', dict(id=self.rid, values=values))
+        if EditDialog(self, self.app.get('edit_form', id=self.rid), submit).ok:
             self.show()
-            self.app.changed()
+            self.app.refresh()
 
 
 class EditDialog(Window):
-    """力士の編集。OK で力士オブジェクトを書き換え、self.ok が True になる。"""
+    """力士の編集と追加。OK で submit(入力した値) を呼び、断られなければ self.ok が True になる。"""
 
-    def __init__(self, parent, r, title):
+    def __init__(self, parent, form, submit):
         super().__init__(parent)
-        self.r, self.ok = r, False
-        self.title(title)
+        self.submit, self.ok = submit, False
+        self.title(form['title'])
         self.resizable(False, False)
         frm = ttk.Frame(self, padding=12)
         frm.pack()
         self.vars = {}
-        values = edit_values(r)
+        values = form['values']
         fields = [(key, label, values[key]) for key, label in EDIT_FIELDS]
         for i, (key, label, value) in enumerate(fields):
             ttk.Label(frm, text=label).grid(row=i, column=0, sticky='w', pady=2)
@@ -745,9 +715,9 @@ class EditDialog(Window):
             ttk.Entry(frm, textvariable=self.vars[key], width=14).grid(row=i, column=1, sticky='w', padx=6)
         row = len(fields)
         ttk.Label(frm, text='型').grid(row=row, column=0, sticky='w', pady=2)
-        self.vars['style'] = tk.StringVar(value=r.style)
+        self.vars['style'] = tk.StringVar(value=values['style'])
         Combo(frm, textvariable=self.vars['style'], values=STYLES, state='readonly',
-                     width=11).grid(row=row, column=1, sticky='w', padx=6)
+              width=11).grid(row=row, column=1, sticky='w', padx=6)
         # 能力は、PC では右側に、スマホでは基本情報の下に並べる
         top, left = (row + 2, 0) if MOBILE else (0, 2)
         pad = 0 if MOBILE else 24
@@ -776,8 +746,8 @@ class EditDialog(Window):
 
     def apply(self):
         try:
-            apply_edit(self.r, {k: var.get() for k, var in self.vars.items()})
-        except ValueError as e:
+            self.submit({k: var.get() for k, var in self.vars.items()})
+        except UserError as e:
             show_message(self, '入力エラー', str(e), error=True)
             return
         self.ok = True
@@ -790,4 +760,4 @@ def main():
         ctypes.windll.shcore.SetProcessDpiAwareness(1)
     except Exception:
         pass
-    App().mainloop()
+    Gui().mainloop()

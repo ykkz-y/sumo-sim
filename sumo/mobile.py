@@ -8,7 +8,7 @@ import sys
 import time
 import tkinter as tk
 import tkinter.font  # noqa: F401
-from tkinter import messagebox, ttk
+from tkinter import messagebox, simpledialog, ttk
 
 # Android(Pydroid 3)で動いているか
 ANDROID = hasattr(sys, 'getandroidapilevel') or 'ANDROID_ROOT' in os.environ
@@ -231,6 +231,10 @@ class PickPage(Window):
         tree.pack(side='left', fill='both', expand=True)
         for i, v in enumerate(values):
             tree.insert('', 'end', iid=str(i), values=(v,))
+        if not MOBILE:
+            tree.column('v', width=int(460 * scale))
+            self.transient(parent)
+            self.grab_set()
         if current in values:
             row = str(values.index(current))
             tree.selection_set(row)
@@ -265,20 +269,36 @@ class Picker(ttk.Button):
 Combo = Picker if MOBILE else ttk.Combobox
 
 
-def ask_yes_no(parent, title, message, default='yes'):
-    if not MOBILE:
-        return messagebox.askyesno(title, message, parent=parent, default=default)
-    return bool(ChoicePage(parent, title, message, [('はい', True), ('いいえ', False)], back=False).result)
-
-
-def ask_ok(parent, title, message):
-    if not MOBILE:
-        return messagebox.askokcancel(title, message, parent=parent)
-    return bool(ChoicePage(parent, title, message, [('OK', True), ('キャンセル', False)], back=False).result)
-
-
 def show_message(parent, title, message, error=False):
     if not MOBILE:
         (messagebox.showerror if error else messagebox.showinfo)(title, message, parent=parent)
         return
     ChoicePage(parent, title, message, [('OK', True)])
+
+
+class TextPage(Window):
+    """1行の文字を入れる画面。OK なら self.result に入る"""
+
+    def __init__(self, parent, title, message, value=''):
+        super().__init__(parent)
+        self.title(title)
+        self.result = None
+        wrap_label(ttk.Label(self, text=message, padding=12, justify='left')).pack(fill='x')
+        var = tk.StringVar(self, value)
+        entry = ttk.Entry(self, textvariable=var)
+        entry.pack(fill='x', padx=16)
+
+        def ok(_event=None):
+            self.result = var.get()
+            self.destroy()
+        entry.bind('<Return>', ok)
+        ttk.Button(self, text='OK', command=ok).pack(fill='x', padx=16, pady=12)
+        entry.focus_set()
+        self.wait_window()
+
+
+def ask_text(parent, title, message, value=''):
+    """文字を入れてもらう。やめたら None"""
+    if not MOBILE:
+        return simpledialog.askstring(title, message, initialvalue=value, parent=parent)
+    return TextPage(parent, title, message, value).result

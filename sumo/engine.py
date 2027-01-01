@@ -13,10 +13,10 @@ MAKUSHITA_LEVEL = 50.0  # 十両が奇数のとき相手になる幕下力士の
 KYUJO_MID = 13.0        # 場所中にこれ以上の怪我で途中休場
 KYUJO_START = 14.0      # 場所前にこれ以上の怪我が残っていれば全休
 YOKOZUNA_KYUJO = 0.6    # 横綱は勝ち越しに残り日数のこの割合より多く勝つ必要が出たら途中休場
-YOKOZUNA_RETIRE_N = 2   # 横綱はこの場所数続けて YOKOZUNA_RETIRE_W 勝未満(休場を含む)なら引退。
-                        # 力の落ちた横綱が長く居座ると、横綱の勝率が現実より下がる
+# 横綱は YOKOZUNA_RETIRE_N 場所続けて YOKOZUNA_RETIRE_W 勝未満(休場を含む)なら引退。ただし全盛期を過ぎて
+# 衰え始める年齢(peak_age + PRIME_YEARS)から。力の落ちた横綱が長く居座ると、横綱の勝率が現実より下がる
+YOKOZUNA_RETIRE_N = 2
 YOKOZUNA_RETIRE_W = 10
-                        # ただし全盛期を過ぎて衰え始める年齢(peak_age + PRIME_YEARS)から
 YOKOZUNA_FIRST_BONUS = 1.5  # 横綱として初優勝するまで、強さに足す値(優勝しないまま引退する横綱を減らす)
 KADOBAN_BONUS = 3.0     # カド番の大関の強さに足す値(現実のカド番は、皆勤すれば9割が勝ち越す)
 KACHIKOSHI_BONUS = 0.0  # 7勝で負けがKACHIKOSHI_FROM以上(勝ち越しに王手)の力士の強さに足す値
