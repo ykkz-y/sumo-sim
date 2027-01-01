@@ -15,7 +15,7 @@ COMMON = [
     '{pkg}/__init__.py', '{pkg}/app.py', '{pkg}/core.py', '{pkg}/db.py', '{pkg}/server.py', '{pkg}/browser.py',
     '{pkg}/web/app.js', '{pkg}/web/browser.js', '{pkg}/web/worker.js', '{pkg}/web/chart.js', '{pkg}/web/style.css',
     'tools/build_site.py', 'tools/harness.py', 'tools/replay_check.py', 'tools/simtest.py', 'tools/longtest.py',
-    'tools/common_diff.py',
+    'tools/common_diff.py', 'tools/check.py',
 ]
 
 

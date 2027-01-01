@@ -96,6 +96,7 @@ https://ykkz-y.github.io/sumo-sim/ を開くと、PC 版と同じ内容をブラ
 開発時の確認には flake8 と Node.js も使います。
 
 ```
+python tools/check.py            # 下の主な検証をまとめて行う(flake8 と Node.js 22 以降が要る)
 python -m flake8 .
 python tools/replay_check.py     # 途中で開き直しても結果が変わらないことを確かめる
 python tools/simtest.py 8 3 1    # 8個の世界を3年ずつ回し、整合性と指標を見る
@@ -112,7 +113,7 @@ python tools/common_diff.py      # ひな形(../sim-template)と共通ファイ�
 python tools/build_site.py --serve
 ```
 
-`main` に送ると GitHub Actions が組み立てて GitHub Pages に置きます(リポジトリの Settings → Pages で、公開元を GitHub Actions にします)。
+`main` に送ると、`tools/check.py` が通れば GitHub Actions が組み立てて GitHub Pages に置きます(リポジトリの Settings → Pages で、公開元を GitHub Actions にします)。
 
 ## ライセンス
 
