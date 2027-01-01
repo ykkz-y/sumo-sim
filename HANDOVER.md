@@ -6,13 +6,13 @@
 
 土台は `../sim-template` の形に作り直してある。勝敗、取組編成、番付などの中身は作り直しの前と同じで、同じシードなら同じ結果になることを確かめた。
 
-確かめていないのは、Android の実機(`sqlite3` と、セーブを置く場所で WAL が使えるか)、Firefox・Safari、スマートフォンのブラウザ、GitHub Pages への公開。実機の確認は利用者に頼む。
+ブラウザ版は GitHub Pages(<https://ykkz-y.github.io/sumo-sim/>)に公開してある。公開元は GitHub Actions で、`main` に送るたびに `.github/workflows/pages.yml` が組み立てて置き直す。公開ページでの進行、セーブ、以前の `/web/` の URL からの移動は確かめた。
+
+確かめていないのは、Android の実機(`sqlite3` と、セーブを置く場所で WAL が使えるか)、Firefox・Safari、スマートフォンの実機のブラウザ。
 
 ## 残っている作業
 
-公開元の切り替え。GitHub の Settings → Pages で公開元を GitHub Actions にしてから `main` に送る。先に送ると、以前の公開方法のままになり、一番上の `index.html` がないので公開中のページが開けなくなる。切り替えと送信は利用者に確認してから行う。公開後に `/web/` の URL から移れることを確かめる。
-
-公開が済んだら、この節を消す。
+Android の実機(Pydroid 3 で `main.py`)での確認。利用者に頼む。
 
 ## 決まっていること
 
