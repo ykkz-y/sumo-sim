@@ -154,7 +154,7 @@ class Gui(tk.Tk):
         else:
             value = messagebox.askyesnocancel(
                 q['text'], q['detail'] + '\n\n(キャンセル: 答えずにやめて、この区切りの進行を取り消す)',
-                default='yes' if q['options'][0][0] else 'no', parent=self)
+                default='yes' if q['default'] else 'no', parent=self)
         if self.closed:         # 質問を出したまま閉じられた(確定していない分は on_close で捨てた)
             return
         if value is None:

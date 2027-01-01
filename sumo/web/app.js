@@ -84,10 +84,10 @@ async function pageSaves() {
   const d = await api('saves');
   const free = (base) => { let n = 1; while (d.files.some((f) => f.file === `${base}${n}.db`)) n++; return `${base}${n}`; };
   const stem = (f) => f.replace(/\.db$/, '');
-  const rows = d.files.map((f) => `<tr${f.file === d.current ? ' class="hl"' : ''}><td class="l">${esc(f.file)}</td><td class="l">${f.broken ? '<span class="bad">読めません</span>' : esc(f.label)}</td><td class="l">${f.modified}</td><td>${(f.size / 1e6).toFixed(1)}MB</td>
-    <td class="l">${f.file === d.current ? '開いています' : f.broken ? '' : `<button data-load="${esc(f.file)}">開く</button>`} <button data-rename="${esc(f.file)}">名前を変える</button>${local ? ` <button data-export="${esc(f.file)}">書き出す</button> <button data-remove="${esc(f.file)}">消す</button>` : ''}
+  const rows = d.files.map((f) => `<tr${f.file === d.current ? ' class="hl"' : ''}><td class="l" title="${esc(f.file)}">${esc(f.file)}</td><td class="l" title="${esc(f.label)}">${f.broken ? '<span class="bad">読めません</span>' : esc(f.label)}</td><td class="l">${f.modified}</td><td>${(f.size / 1e6).toFixed(1)}MB</td>
+    <td class="l"><span class="open-slot">${f.file === d.current ? '開いています' : f.broken ? '' : `<button data-load="${esc(f.file)}">開く</button>`}</span> <button data-rename="${esc(f.file)}">名前を変える</button>${local ? ` <button data-export="${esc(f.file)}">書き出す</button> <button data-remove="${esc(f.file)}">消す</button>` : ''}
     <form class="form" data-post="rename" hidden><input type="hidden" name="file" value="${esc(f.file)}"><input name="name" required value="${esc(stem(f.file))}" aria-label="新しい名前"><button class="go">変える</button></form></td></tr>`).join('');
-  return `<h1>セーブ</h1>${d.files.length ? `<div class="scroll"><table><thead><tr><th class="l">名前</th><th class="l">世界の日付</th><th class="l">更新</th><th>大きさ</th><th></th></tr></thead><tbody>${rows}</tbody></table></div><p class="small muted">進めるたびに自動で保存します。${local ? '保存先はこのブラウザの中だけです。閲覧データを消すと世界も消えるので、残したいものは「書き出す」でファイルにしてください。' : ''}</p>` : '<p>まだ世界がありません。下から新しい世界を作ってください。</p>'}
+  return `<h1>セーブ</h1>${d.files.length ? `<div class="scroll"><table class="fixed" style="width:75em"><colgroup>${[14, 19, 10, 6, 26].map((w) => `<col style="width:${w}em">`).join('')}</colgroup><thead><tr><th class="l">名前</th><th class="l">世界の日付</th><th class="l">更新</th><th>大きさ</th><th></th></tr></thead><tbody>${rows}</tbody></table></div><p class="small muted">進めるたびに自動で保存します。${local ? '保存先はこのブラウザの中だけです。閲覧データを消すと世界も消えるので、残したいものは「書き出す」でファイルにしてください。' : ''}</p>` : '<p>まだ世界がありません。下から新しい世界を作ってください。</p>'}
     ${d.current ? `<h2>いまの状態を別名で残す</h2><form class="form" data-post="copy"><label>名前 <input name="name" required value="${esc(stem(d.current))}_控え"></label><button class="go">残す</button></form>` : ''}
     ${local ? '<h2>ファイルから読み込む</h2><form class="form" data-post="import"><label>書き出したファイル <input type="file" name="file" accept=".db" required></label><button class="go">読み込む</button></form>' : ''}
     <h2>新しい世界を作る</h2><form class="form" data-post="new"><label>名前 <input name="name" required value="${free('world')}"></label><label>シード <input name="seed" inputmode="numeric" placeholder="空ならランダム"></label>${UI.newForm()}<button class="go">作る</button></form>
@@ -178,10 +178,13 @@ function showCreating(job) {
   $('#cover [role=status]').textContent = job.label || '準備中…';
 }
 function ask(q) {
+  // 選択肢の並びは変えない。勧める答え(default。なければ最初)は、初めの選択で示す
+  const first = Math.max(0, q.options.findIndex(([v]) => v === q.default));
   const d = cover(`<h2>${esc(q.text)}</h2>${q.detail ? `<p class="muted">${esc(q.detail)}</p>` : ''}
     <p class="form">${q.options.map(([, text], i) => `<button class="go" data-answer="${i}">${esc(text)}</button>`).join('')}</p>
     <p><button data-stop>答えずにやめる</button> <span class="small muted">この区切りの進行は取り消します</span></p>`);
   d.className = 'question';
+  d.querySelector(`[data-answer="${first}"]`).focus();
   const send = async (ep, body) => {
     uncover();
     try { await post(ep, body); } catch (e) { toast(e.message); }

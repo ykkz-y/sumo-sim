@@ -1,5 +1,6 @@
 /* 共通の見た目(共通ファイル)。色と題材の部品は theme.css に書く */
 * { box-sizing: border-box; }
+html { scrollbar-gutter: stable; }
 [hidden] { display: none !important; }
 body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.5 "Hiragino Sans", "Yu Gothic UI", "Meiryo", sans-serif; }
 :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
@@ -8,7 +9,8 @@ a:hover { text-decoration: underline; }
 header { position: sticky; top: 0; z-index: 10; background: var(--mast); color: var(--mast-text); }
 .bar { display: flex; align-items: center; gap: 8px 16px; padding: 8px 16px; flex-wrap: wrap; }
 .logo { color: inherit; font-weight: 700; font-size: 17px; }
-#date { font-weight: 600; font-size: 15px; }
+/* 日付の欄の長さが変わっても、右のボタンが動かないようにする */
+#date { flex: 1 1 0; min-width: 12em; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 600; font-size: 15px; }
 .adv { display: flex; gap: 6px; margin-left: auto; flex-wrap: wrap; }
 button, input, select { font: inherit; border-radius: 4px; border: 1px solid var(--line); background: var(--panel); color: var(--text); }
 button { padding: 4px 10px; cursor: pointer; }
@@ -48,6 +50,11 @@ th[aria-sort=ascending] button::after { content: '▲'; }
 tbody tr:hover td { background: var(--hover); }
 tr.hl td { background: var(--win); }
 td.wrap { white-space: normal; }
+/* 列の幅を中身で変えない表。<colgroup> で幅を決める。数値(右寄せ)は省略しない */
+table.fixed { table-layout: fixed; min-width: 100%; }
+table.fixed th, table.fixed td { overflow: hidden; }
+table.fixed th, table.fixed td.l, table.fixed td.c { text-overflow: ellipsis; }
+.open-slot { display: inline-block; width: 7em; }
 .tabs { display: flex; gap: 5px; flex-wrap: wrap; margin: 8px 0; align-items: center; }
 .tabs a { padding: 2px 10px; border: 1px solid var(--line); border-radius: 4px; background: var(--panel); }
 .tabs button { padding: 2px 10px; }
@@ -97,4 +104,6 @@ dialog#cover { width: min(520px, 92vw); border: 1px solid var(--line); border-ra
 dialog#cover::backdrop { background: rgba(0, 0, 0, .55); }
 #cover h2 { margin-top: 0; }
 #cover progress { width: 100%; }
+/* 質問の初めの選択は、マウスで操作した後でも見えるようにする */
+#cover [data-answer]:focus { outline: 2px solid var(--focus); outline-offset: 2px; }
 td .form { margin-top: 4px; }

@@ -29,6 +29,9 @@ tr.click, th.click { cursor: pointer; }
 .grid.basic { grid-template-columns: auto 11em; }
 .grid.abil { grid-template-columns: auto 5em 5em; }
 .grid input, .grid select { width: 100%; }
+/* 文言や選択肢が変わっても、幅を変えない */
+header .adv [data-until=day] { min-width: 9em; }
+.bar2 select { width: 12em; }
 footer { max-width: 1280px; margin: 0 auto; padding: 8px 16px 16px; font-size: 12px; color: var(--muted); }
 /* 狭い画面では、固定する見出しを2段に収める(style.css より後で効くよう、指定を詳しくする) */
 @media (max-width: 700px) {
@@ -41,6 +44,7 @@ footer { max-width: 1280px; margin: 0 auto; padding: 8px 16px 16px; font-size: 1
   header .adv { order: 1; width: 100%; margin: 0; gap: 4px; flex-wrap: nowrap; }
   header .adv button { padding: 7px 4px; font-size: 12px; white-space: nowrap; }
   header .adv > button { flex: 1 1 auto; }
+  header .adv [data-until=day] { min-width: 6em; }
   header .years input { width: 40px; padding: 3px 4px; }
 }
 /* 低い画面(スマホの横向き)では、見出しを固定しない */

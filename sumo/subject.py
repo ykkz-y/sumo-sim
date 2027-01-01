@@ -66,8 +66,7 @@ def _next_basho(w):
             return
         title, message = view.promotion_question(w, kind, r, recommended)
         choices = [(True, '昇進させる'), (False, '見送る')]
-        # 最初の選択肢が選ばれた状態になるので、目安に合う方を先にする
-        answer = yield Ask(title, choices if recommended else choices[::-1], message)
+        answer = yield Ask(title, choices, message, recommended)
 
 
 def advance(w, until, years):

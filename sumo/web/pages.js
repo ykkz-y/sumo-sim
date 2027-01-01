@@ -9,10 +9,29 @@ const ui = {
   boutMode: 'day', day: '', rikishi: '', era: 'すべて', ranking: '優勝回数', past: '', filter: '', retired: false,
   career: {}, opponent: {}, sort: { col: 'n', desc: true },
 };
+// 列の幅(em)。中身で幅が変わらないように、出うる最大の値が入る幅にする。
+// 四股名や出身のように長さに上限がない欄は、収まらなければ … で省略する(全文は title)
+const WIDTHS = {
+  banzuke: { rank: 10, name: 7.5, w: 2.8, l: 2.8, a: 2.8, stars: 16.5, style: 3.5, age: 3.5, ovr: 3.5, cond: 4, inj: 4, from: 7.5, yusho: 3.5 },
+  bouts: { er: 6, en: 7.5, ew: 5, em: 2.5, k: 8, wm: 2.5, ww: 5, wn: 7.5, wr: 6 },
+  bout: { d: 5, m: 2.5, k: 8, or: 6.5, on: 7.5, orec: 8, rec: 6.5 },
+  yusho: { b: 11, name: 7.5, rank: 6, rec: 6, n: 3.5, po: 20, s1: 15, s2: 15, s3: 15 },
+  yokozuna: { n: 3.5, name: 7.5, from: 7.5, promo: 15.5, p2: 8.5, p1: 8.5, age: 5.5, nb: 3.5, rec: 11, pct: 4, yy: 6, yusho: 5, end: 11 },
+  era: { from: 11, to: 11, len: 4.5, n: 5, names: 24, start: 20, end: 20 },
+  ozeki: { n: 3.5, name: 7.5, from: 7.5, promo: 15.5, p3: 11.5, p2: 11.5, p1: 11.5, sum: 4.5, age: 5.5, nb: 5.5, best: 6, end: 11 },
+  annual: { y: 5, name: 14, rec: 8, second: 22 },
+  ranking: { n: 3.5, name: 7.5, v: 5, best: 6, state: 10.5 },
+  past: { rank: 7, name: 7.5, rec: 8, stars: 16.5, note: 18 },
+  meikan: { name: 7.5, yomi: 12, state: 10.5, best: 6, age: 3.5, from: 7.5, style: 3.5, nb: 5, w: 4.5, l: 4.5, yusho: 3.5, sansho: 3.5, kin: 3.5 },
+  abil: { k: 5, cur: 3.5, pot: 3.5 },
+  career: { b: 15, rank: 6, rec: 8, stars: 16.5, note: 18 },
+  h2h: { name: 7.5, rank: 10.5, best: 6, n: 4.5, w: 3.5, l: 3.5, rate: 4.5, fusen: 6, last: 18 },
+  h2h_bout: { b: 11, d: 5, m: 2.5, k: 8, mine: 6.5, opp: 6.5 },
+};
 let meta = null;
 const getMeta = async () => (meta ??= await api('columns'));
 
-UI.date = (st) => esc(st.headline);
+UI.date = (st) => `<span title="${esc(st.headline)}">${esc(st.headline)}</span>`;
 UI.newNote = () => '2027年の初場所から始まります。登場する力士はすべて架空です。';
 let before = null;
 UI.buttons = (s) => {
@@ -31,6 +50,9 @@ function grid(name, rows, { href, pick, selected, sort, cols: withCol } = {}) {
     const first = Object.keys(mobile).map((id) => columns.find((c) => c.id === id));
     columns = [...first, ...columns.filter((c) => !(c.id in mobile))];
   }
+  // 狭い画面の番付は、カド番を短く書くので詰める
+  const widths = columns.map((c) => (narrow.matches && name === 'banzuke' && c.id === 'rank' ? 7 : WIDTHS[name][c.id]));
+  const frame = `<table class="fixed" style="width:${widths.reduce((a, b) => a + b, 0)}em"><colgroup>${widths.map((w) => `<col style="width:${w}em">`).join('')}</colgroup>`;
   const cls = (c) => ({ w: ' class="l"', center: ' class="c"' }[c.anchor] ?? '');
   const head = columns.map((c) => {
     if (!sort) return `<th scope="col"${cls(c)}>${esc(c.title)}</th>`;
@@ -42,10 +64,10 @@ function grid(name, rows, { href, pick, selected, sort, cols: withCol } = {}) {
     const to = href?.(row);
     const act = pick && row.id !== null ? ` data-pick="${pick}" data-id="${esc(row.id)}"` : to ? ` data-href="${to}"` : '';
     const marks = [row.cls, act && 'click', row.id === selected && 'selected'].filter(Boolean).join(' ');
-    return `<tr${marks ? ` class="${marks}"` : ''}${act}${act ? ' tabindex="0"' : ''}>${columns.map((c) => `<td${cls(c)}${withCol ? ` data-col="${c.id}"` : ''}>${esc(row.cells[c.index])}</td>`).join('')}</tr>`;
+    return `<tr${marks ? ` class="${marks}"` : ''}${act}${act ? ' tabindex="0"' : ''}>${columns.map((c) => `<td${cls(c)}${withCol ? ` data-col="${c.id}"` : ''} title="${esc(row.cells[c.index])}">${esc(row.cells[c.index])}</td>`).join('')}</tr>`;
   }).join('');
   const empty = `<tr><td class="l muted" colspan="${columns.length}">まだ記録がありません</td></tr>`;
-  return `<table><thead><tr>${head}</tr></thead><tbody>${body || empty}</tbody></table>`;
+  return `${frame}<thead><tr>${head}</tr></thead><tbody>${body || empty}</tbody></table>`;
 }
 const scroll = (html, tall) => `<div class="scroll${tall ? ' tall' : ''}">${html}</div>`;
 const toRikishi = (row) => (row.open === null ? null : `#/rikishi/${row.open}`);
@@ -56,7 +78,7 @@ const mobileFlag = () => (narrow.matches ? '1' : '0');
 // ---- 番付・取組・ニュース ----
 async function pageBanzuke(div) {
   await getMeta();
-  const d = await api('banzuke', { div });
+  const d = await api('banzuke', { div, mobile: mobileFlag() });
   return `<h1>${div} 番付・星取表</h1>${scroll(grid('banzuke', d.rows, { href: toRikishi }))}`;
 }
 

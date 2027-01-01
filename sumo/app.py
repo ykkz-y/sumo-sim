@@ -170,7 +170,8 @@ class App:
                         waiting = True
                         self.pending = steps
                         job['question'] = dict(id=next(self.asked), text=out.text, detail=out.detail,
-                                               options=[list(o) for o in out.options])
+                                               options=[list(o) for o in out.options],
+                                               default=out.default)
                         if job['stop']:
                             self.cancel()
                         return
